@@ -1,4 +1,10 @@
-# 🛡️ ModSense: On-Premises Edge Computer Vision Analytics Engine
+<p align="center">
+  <img src="assets/logo.png" alt="ModSense — AI Security Platform" width="280"/>
+</p>
+
+<h1 align="center">ModSense</h1>
+<p align="center"><strong>On-Premises Edge Computer Vision Analytics Engine</strong><br/>
+<em>AI Security Platform</em></p>
 
 <p align="center">
   <video
