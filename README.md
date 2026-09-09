@@ -1,13 +1,21 @@
 # 🛡️ ModSense: On-Premises Edge Computer Vision Analytics Engine
 
 <p align="center">
-  <video src="assets/demo.mp4" width="100%" controls playsinline muted loop>
-    <a href="assets/demo.mp4">Download the ModSense demo</a>
+  <video
+    src="https://raw.githubusercontent.com/Dr-irshad/ModSense-portfolio/main/assets/demo.mp4"
+    width="100%"
+    controls
+    playsinline
+    muted
+    loop
+    preload="metadata">
   </video>
 </p>
 
 <p align="center">
-  <a href="assets/demo.mp4"><strong>▶ Watch / download demo.mp4</strong></a>
+  <a href="https://github.com/Dr-irshad/ModSense-portfolio/raw/main/assets/demo.mp4"><strong>▶ Open demo video</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://raw.githubusercontent.com/Dr-irshad/ModSense-portfolio/main/assets/demo.mp4"><strong>Direct MP4 link</strong></a>
 </p>
 
 > 💡 **Product Vision:** This portfolio maps the architectural layout of the ModSense safety platform. The system processes up to 24 parallel CCTV network channels entirely on-premises, decoupling the data pipeline from wide-area cloud connections to guarantee absolute data privacy compliance under the Hong Kong PDPO framework.
