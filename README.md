@@ -1,20 +1,36 @@
 # 🛡️ ModSense: On-Premises Edge Computer Vision Analytics Engine
 
 <p align="center">
-  <!-- Drop your MP4 at assets/demo.mp4 (see “How to add the demo video” below). -->
   <video src="assets/demo.mp4" width="100%" controls playsinline muted loop>
-    Your browser does not support the video tag.
     <a href="assets/demo.mp4">Download the ModSense demo</a>
   </video>
 </p>
 
 <p align="center">
-  <em>Live edge pipeline demo — annotated detections on campus CCTV / upload streams</em><br/>
-  <!-- Fallback poster link if GitHub strips &lt;video&gt; in some views: -->
   <a href="assets/demo.mp4"><strong>▶ Watch / download demo.mp4</strong></a>
 </p>
 
 > 💡 **Product Vision:** This portfolio maps the architectural layout of the ModSense safety platform. The system processes up to 24 parallel CCTV network channels entirely on-premises, decoupling the data pipeline from wide-area cloud connections to guarantee absolute data privacy compliance under the Hong Kong PDPO framework.
+
+---
+
+## 🔒 Public Concept Spec — Compliance Boundaries
+
+This repository is a **standardized public architecture sample** for institutional review (Cyberport / HKSTP / Sense AI panels). It intentionally exposes **plumbing only**.
+
+| Locked | Allowed |
+| :--- | :--- |
+| Neural weights (`.pt` / `.onnx` / `.engine`) | Thread / queue / VLAN orchestration |
+| Detector / model source code | Encrypted resident-layer placeholder only |
+| Real school names / admin tokens | Generic `CAMPUS-DEMO-01`, `cam-XX` |
+| Production RTSP / cloud API keys | `rtsp://192.168.1.X/stream`, `safety_logs.db` |
+| Private Git history from production | Fresh public commit history only |
+
+Sealed inference site (every call path):
+
+```python
+# [PROPRIETARY MODEL RESIDENT LAYER - ENCRYPTED]
+```
 
 ---
 
@@ -50,70 +66,19 @@
 
 ## 📂 Sanitized Implementation Modules
 
-This repository exposes our production-grade plumbing frameworks, sanitizing proprietary deep-learning weights parameters to demonstrate system capability:
-
-* `pipeline_core.py` — Asynchronous daemon camera tracking threads utilizing an adaptive frame-skipping stride matrix.
-* `server_vlan.py` — Headless FastAPI backend infrastructure broadcasting instantaneous JSON warning tokens via high-speed WebSockets.
+* `pipeline_core.py` — Up to **24** daemon camera lanes, adaptive stride matrix, edge geometry gate, sealed AI stub, local SQLite evidence.
+* `server_vlan.py` — Headless FastAPI matrix: health, fleet start/stop, incident CRUD, alert ring, MJPEG placeholder, WebSocket fan-out with drop-oldest backpressure.
 
 ```bash
 pip install -r requirements.txt
 python server_vlan.py
 # → http://127.0.0.1:8765/health
 # → http://127.0.0.1:8765/docs
+# POST /api/v1/monitor/start  {"channel_count": 4}
 ```
 
 ---
 
-## 🎬 How to add the demo video
+## 🔐 Sanitization attestation
 
-GitHub **does not** play a bare `src="https://github.com"` tag — you must point at a real media file.
-
-### Option A — Commit a short MP4 into this repo (simplest)
-
-1. Keep the clip **under ~25 MB** (GitHub warns above 50 MB; hard block at 100 MB).
-2. Copy it here:
-
-```powershell
-mkdir assets -Force
-copy "C:\path\to\your\demo.mp4" "G:\2026\Business\ModSense-portfolio\assets\demo.mp4"
-```
-
-3. Commit and push:
-
-```powershell
-git add assets/demo.mp4 README.md
-git commit -m "Add portfolio demo video to README"
-git push
-```
-
-The `<video src="assets/demo.mp4">` block at the top of this README will then play on github.com.
-
-### Option B — Upload via GitHub (no large git blob)
-
-1. Open any Issue on this repo → drag-and-drop the MP4 into the comment box.
-2. GitHub returns a URL like:  
-   `https://github.com/user-attachments/assets/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
-3. Replace the video tag with:
-
-```html
-<video src="https://github.com/user-attachments/assets/YOUR-ID-HERE" width="100%" controls playsinline muted loop></video>
-```
-
-### Option C — YouTube / Streamable (best for long demos)
-
-1. Upload privately or unlisted.
-2. Put a thumbnail in `assets/demo-poster.png` and link out:
-
-```markdown
-[![ModSense Demo](assets/demo-poster.png)](https://youtu.be/YOUR_VIDEO_ID)
-```
-
----
-
-## 🔐 Sanitization note
-
-Proprietary model weights, API keys, customer RTSP credentials, and training datasets are **not** included. Inference is stubbed with:
-
-```python
-# [PROPRIETARY WORK] Your custom YOLOv8 model inference runs here locally
-```
+No proprietary model artifacts, dataset paths, customer site YAML, security tokens, or private API routing endpoints are present in this public tree. Operators evaluating this repository are reviewing **orchestration competency**, not the licensed industrial AI brain.

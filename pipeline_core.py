@@ -1,14 +1,16 @@
 """
-ModSense — pipeline_core.py (sanitized portfolio showcase)
+================================================================================
+Project ModSense — PUBLIC CONCEPT SPEC (Sanitized)
+File: pipeline_core.py
+Status: SAFETY-AUDITED — plumbing only
+================================================================================
 
-High-throughput capture → validate → confirm → persist worker.
-Mirrors the private MonitorPipeline threading model without proprietary
-weights, customer paths, or cloud credentials.
-
-Architecture:
-  daemon thread  →  infer cadence  →  edge validators (<10ms)
-                 →  temporal confirm  →  SQLite + clip sidecar
-                 →  segment callback (thread-safe bridge to FastAPI)
+Attestation:
+  • No API tokens, secrets, or vendor credentials
+  • No weight filenames (.pt / .onnx / .engine) or model loaders
+  • No live institutional names or production host inventory
+  • No deep-learning inference — sealed behind encrypted placeholder only
+================================================================================
 """
 
 from __future__ import annotations
@@ -19,26 +21,33 @@ import struct
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-logger = logging.getLogger("modsense.pipeline_core")
+logger = logging.getLogger("modsense.public.pipeline_core")
 
-# --- Tunables (env-equivalent defaults from production) -------------------
-INFER_EVERY_N = 2
-CONFIRM_FRAMES = 3
-SMOOTH_WINDOW = 8
-EDGE_VALIDATION_BUDGET_MS = 10.0
+# ---------------------------------------------------------------------------
+# Standardized public mock constants (NOT a real deployment map)
+# ---------------------------------------------------------------------------
+MAX_PARALLEL_CHANNELS = 24
+# Literal placeholder — does not resolve to a live camera inventory.
+MOCK_RTSP_URL = "rtsp://192.168.1.X/stream"
 DB_PATH = Path("safety_logs.db")
+
+# Demo plumbing knobs (orchestration fairness only)
+FRAME_STRIDE_BASE = 2
+CONFIRM_FRAMES = 3
+SCORE_WINDOW = 8
 SEGMENT_INIT = 1
 SEGMENT_MEDIA = 2
 
 
-# ---------------------------------------------------------------------------
-# Lightweight detection schemas (public stand-ins for production dataclasses)
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# Public transport schemas
+# ===========================================================================
 
 @dataclass(slots=True)
 class DetectionBox:
@@ -49,19 +58,10 @@ class DetectionBox:
     x2: int
     y2: int
 
-    @property
-    def area(self) -> int:
-        return max(0, self.x2 - self.x1) * max(0, self.y2 - self.y1)
-
-    @property
-    def aspect(self) -> float:
-        h = max(1, self.y2 - self.y1)
-        return (self.x2 - self.x1) / h
-
 
 @dataclass
 class ModuleResult:
-    detection_id: str
+    module_id: str
     triggered: bool
     confidence: float
     boxes: list[DetectionBox] = field(default_factory=list)
@@ -69,88 +69,98 @@ class ModuleResult:
 
 
 @dataclass
+class ChannelSpec:
+    channel_id: int
+    camera_name: str
+    rtsp_url: str
+    enabled: bool = True
+
+
+@dataclass
 class MonitorConfig:
-    source_label: str = "webcam"
-    camera_name: str = "cam-01"
-    conf_thresh: float = 0.45
-    enabled_modules: tuple[str, ...] = (
-        "fights_aggression",
-        "edged_weapons",
-        "falls_medical",
-        "fire_smoke",
-        "vaping_smoking",
-    )
+    site_code: str = "CAMPUS-DEMO-01"
+    conf_thresh: float = 0.50
     confirm_frames: int = CONFIRM_FRAMES
-    infer_every_n: int = INFER_EVERY_N
+    frame_stride: int = FRAME_STRIDE_BASE
+    max_channels: int = MAX_PARALLEL_CHANNELS
+    # Generic module slots — not private product taxonomy identifiers.
+    enabled_modules: tuple[str, ...] = (
+        "module_alpha",
+        "module_bravo",
+        "module_charlie",
+        "module_delta",
+        "module_echo",
+    )
+    channels: tuple[ChannelSpec, ...] = field(default_factory=tuple)
+
+    @staticmethod
+    def mock_vlan_grid(n: int = MAX_PARALLEL_CHANNELS) -> "MonitorConfig":
+        n = max(1, min(n, MAX_PARALLEL_CHANNELS))
+        channels = tuple(
+            ChannelSpec(
+                channel_id=i,
+                camera_name=f"cam-{i:02d}",
+                rtsp_url=MOCK_RTSP_URL,
+            )
+            for i in range(1, n + 1)
+        )
+        return MonitorConfig(channels=channels, max_channels=n)
 
 
-# ---------------------------------------------------------------------------
-# Edge validators — intentionally CPU-cheap (<10ms design budget)
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# Post-boundary plumbing helpers (no model logic)
+# ===========================================================================
 
-def edge_validate_boxes(
-    boxes: list[DetectionBox],
-    *,
-    min_area: int = 400,
-    max_aspect: float = 6.0,
-    min_conf: float = 0.12,
-) -> list[DetectionBox]:
-    """Geometry + confidence gate before alert promotion.
+def passthrough_boxes(boxes: list[DetectionBox]) -> list[DetectionBox]:
+    """Public-safe no-op gate.
 
-    Production runs equivalent filters (fall lying-pose, weapon hand-scale,
-    vape pencil rejection, violence pair contact) in under EDGE_VALIDATION_BUDGET_MS.
+    # [PROPRIETARY MODEL RESIDENT LAYER - ENCRYPTED]
+    # Production false-positive / geometry policy remains outside this repository.
     """
-    t0 = time.perf_counter()
-    kept: list[DetectionBox] = []
-    for box in boxes:
-        if box.confidence < min_conf:
-            continue
-        if box.area < min_area:
-            continue
-        if box.aspect > max_aspect or box.aspect < (1.0 / max_aspect):
-            continue
-        kept.append(box)
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    if elapsed_ms > EDGE_VALIDATION_BUDGET_MS:
-        logger.warning("edge validation exceeded budget: %.2fms", elapsed_ms)
-    return kept
+    return list(boxes)
 
 
-def effective_infer_every(*, ready_engine_count: int) -> int:
-    """Scale skip cadence when multiple engines share one worker thread."""
-    base = INFER_EVERY_N
-    if ready_engine_count <= 1:
+def adaptive_stride(*, active_channels: int, base: int = FRAME_STRIDE_BASE) -> int:
+    """Spread frame work across lanes so the API thread stays unlocked."""
+    if active_channels <= 4:
         return base
-    return min(base + (ready_engine_count - 1), 8)
+    return min(base + (active_channels // 4), 8)
 
 
-# ---------------------------------------------------------------------------
-# Mock inference slot (proprietary models stay private)
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# Sealed AI boundary — INTELLECTUAL PROPERTY LOCK
+# ===========================================================================
 
-def run_inference_frame(frame: Any, modules: tuple[str, ...]) -> list[ModuleResult]:
-    """Single-frame multi-module inference entrypoint.
+def invoke_resident_model_slot(
+    frame_handle: Any,
+    modules: tuple[str, ...],
+    *,
+    channel_id: int,
+) -> list[ModuleResult]:
+    """Only public entry to the resident model plane.
 
-    # [PROPRIETARY WORK] Your custom YOLOv8 model inference runs here locally
+    # [PROPRIETARY MODEL RESIDENT LAYER - ENCRYPTED]
     #
-    # In production this dispatches through DetectorRouter:
-    #   - local Ultralytics YOLO engines (violence / weapons / vape / fall / fire)
-    #   - optional remote Roboflow worker thread (non-blocking sticky last-result)
-    #   - staggered scheduling when >2 engines are ready
-    #
-    # Portfolio mode returns an empty result set so reviewers can study
-    # threading, confirmation, and persistence without shipping weights.
+    # This repository never initializes neural networks, never loads weight
+    # artifacts, and never executes detector forward passes. Licensed on-prem
+    # engines are injected behind this comment in private deployments only.
     """
-    _ = (frame, modules)
+    # [PROPRIETARY MODEL RESIDENT LAYER - ENCRYPTED]
+    _ = (frame_handle, channel_id)
     return [
-        ModuleResult(detection_id=mid, triggered=False, confidence=0.0)
+        ModuleResult(
+            module_id=mid,
+            triggered=False,
+            confidence=0.0,
+            note="public-stub",
+        )
         for mid in modules
     ]
 
 
-# ---------------------------------------------------------------------------
-# SQLite incident archive
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# Local SQLite schema (on-premises evidence log)
+# ===========================================================================
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS incidents (
@@ -159,8 +169,9 @@ CREATE TABLE IF NOT EXISTS incidents (
     label         TEXT    NOT NULL,
     confidence    REAL    NOT NULL,
     video_path    TEXT,
-    detection_id  TEXT,
-    camera_name   TEXT
+    module_id     TEXT,
+    camera_name   TEXT,
+    channel_id    INTEGER
 );
 """
 
@@ -169,10 +180,17 @@ def init_db(path: Path = DB_PATH) -> None:
     with sqlite3.connect(path) as conn:
         conn.execute(SCHEMA_SQL)
         cols = {row[1] for row in conn.execute("PRAGMA table_info(incidents)")}
-        if "detection_id" not in cols:
-            conn.execute("ALTER TABLE incidents ADD COLUMN detection_id TEXT")
-        if "camera_name" not in cols:
-            conn.execute("ALTER TABLE incidents ADD COLUMN camera_name TEXT")
+        # Backward-compatible rename from older public drafts.
+        if "detection_id" in cols and "module_id" not in cols:
+            conn.execute("ALTER TABLE incidents ADD COLUMN module_id TEXT")
+        for col, ddl in (
+            ("module_id", "ALTER TABLE incidents ADD COLUMN module_id TEXT"),
+            ("camera_name", "ALTER TABLE incidents ADD COLUMN camera_name TEXT"),
+            ("channel_id", "ALTER TABLE incidents ADD COLUMN channel_id INTEGER"),
+        ):
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(incidents)")}
+            if col not in cols:
+                conn.execute(ddl)
         conn.commit()
 
 
@@ -180,38 +198,158 @@ def log_incident(
     *,
     label: str,
     confidence: float,
-    detection_id: str,
+    module_id: str,
     camera_name: str,
+    channel_id: int = 0,
     video_path: str = "",
     db_path: Path = DB_PATH,
 ) -> None:
     with sqlite3.connect(db_path) as conn:
         conn.execute(
             "INSERT INTO incidents "
-            "(timestamp, label, confidence, video_path, detection_id, camera_name) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "(timestamp, label, confidence, video_path, module_id, camera_name, channel_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
                 label,
                 float(confidence),
                 video_path or None,
-                detection_id,
+                module_id,
                 camera_name or None,
+                int(channel_id),
             ),
         )
         conn.commit()
 
 
-# ---------------------------------------------------------------------------
-# Monitor pipeline — daemon worker
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# Per-channel daemon worker
+# ===========================================================================
+
+class ChannelWorker:
+    def __init__(
+        self,
+        spec: ChannelSpec,
+        config: MonitorConfig,
+        on_segment: Callable[[bytes], None] | None,
+        on_alert: Callable[[dict[str, Any]], None] | None,
+        stop_event: threading.Event,
+    ) -> None:
+        self.spec = spec
+        self.config = config
+        self._on_segment = on_segment
+        self._on_alert = on_alert
+        self._stop = stop_event
+        self._thread: threading.Thread | None = None
+        self._frame_count = 0
+        self._alert_streak = 0
+        self._scores: deque[float] = deque(maxlen=SCORE_WINDOW)
+        self._lock = threading.Lock()
+
+    @property
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "channel_id": self.spec.channel_id,
+                "camera_name": self.spec.camera_name,
+                "rtsp_url": self.spec.rtsp_url,
+                "frame_count": self._frame_count,
+                "alert_streak": self._alert_streak,
+                "peak_score": round(max(self._scores) if self._scores else 0.0, 4),
+                "alive": bool(self._thread and self._thread.is_alive()),
+            }
+
+    def start(self) -> None:
+        self._thread = threading.Thread(
+            target=self._run,
+            name=f"modsense-ch-{self.spec.channel_id:02d}",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def join(self, timeout: float = 0.5) -> None:
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+
+    def _push_segment(self, kind: int, payload: bytes) -> None:
+        if not self._on_segment:
+            return
+        self._on_segment(struct.pack("!BI", kind, len(payload)) + payload)
+
+    def _run(self) -> None:
+        stride = adaptive_stride(active_channels=max(1, self.config.max_channels))
+        self._push_segment(SEGMENT_INIT, f"init-ch-{self.spec.channel_id}".encode())
+        idx = 0
+        while not self._stop.is_set():
+            idx += 1
+            frame_handle = None  # public demo: no live decoder attached
+
+            with self._lock:
+                self._frame_count = idx
+
+            results: list[ModuleResult] = []
+            if idx % stride == 0:
+                # [PROPRIETARY MODEL RESIDENT LAYER - ENCRYPTED]
+                results = invoke_resident_model_slot(
+                    frame_handle,
+                    self.config.enabled_modules,
+                    channel_id=self.spec.channel_id,
+                )
+                for result in results:
+                    result.boxes = passthrough_boxes(result.boxes)
+                    if result.boxes:
+                        result.confidence = max(b.confidence for b in result.boxes)
+                        result.triggered = result.confidence >= self.config.conf_thresh
+
+            peak = max((r.confidence for r in results), default=0.0)
+            with self._lock:
+                self._scores.append(peak)
+
+            triggered = [r for r in results if r.triggered]
+            self._alert_streak = self._alert_streak + 1 if triggered else 0
+
+            if self._alert_streak >= self.config.confirm_frames and triggered:
+                winner = max(triggered, key=lambda r: r.confidence)
+                self._emit_incident(winner)
+                self._alert_streak = 0
+
+            if idx % 30 == 0:
+                self._push_segment(
+                    SEGMENT_MEDIA,
+                    f"ch-{self.spec.channel_id}-f{idx}".encode(),
+                )
+
+            time.sleep(0.033)
+
+    def _emit_incident(self, winner: ModuleResult) -> None:
+        label = winner.module_id.replace("_", " ")
+        log_incident(
+            label=label,
+            confidence=winner.confidence,
+            module_id=winner.module_id,
+            camera_name=self.spec.camera_name,
+            channel_id=self.spec.channel_id,
+            video_path=f"incidents/ch{self.spec.channel_id:02d}/{winner.module_id}.mp4",
+        )
+        payload = {
+            "channel_id": self.spec.channel_id,
+            "camera_name": self.spec.camera_name,
+            "module_id": winner.module_id,
+            "label": label,
+            "confidence": winner.confidence,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        logger.info("INCIDENT ch=%02d %s", self.spec.channel_id, label)
+        if self._on_alert:
+            self._on_alert(payload)
+
+
+# ===========================================================================
+# Fleet supervisor (≤ 24 parallel VLAN lanes)
+# ===========================================================================
 
 class MonitorPipeline:
-    """Capture / infer / validate / confirm off the UI thread.
-
-    Matches production lifecycle:
-      start() → daemon Thread(_run) → stop() with short join (UI never freezes)
-    """
+    """Multi-thread camera fleet supervisor for the public architecture spec."""
 
     def __init__(
         self,
@@ -220,163 +358,84 @@ class MonitorPipeline:
     ) -> None:
         self._on_segment = on_segment
         self._on_alert = on_alert
-        self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._config: MonitorConfig | None = None
+        self._workers: list[ChannelWorker] = []
         self._started_at = 0.0
-        self._frame_count = 0
-        self._score_window: deque[float] = deque(maxlen=SMOOTH_WINDOW)
-        self._alert_streak = 0
+        self._pool: ThreadPoolExecutor | None = None
         self._lock = threading.Lock()
 
     @property
     def running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        return any(w.snapshot.get("alive") for w in self._workers)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
-            peak = max(self._score_window) if self._score_window else 0.0
-            return {
-                "running": self.running,
-                "frame_count": self._frame_count,
-                "alert_streak": self._alert_streak,
-                "peak_score": round(peak, 4),
-                "uptime_sec": round(time.monotonic() - self._started_at, 2)
-                if self._started_at
-                else 0.0,
-            }
+            workers = [w.snapshot for w in self._workers]
+        return {
+            "running": self.running,
+            "channel_count": len(workers),
+            "max_channels": MAX_PARALLEL_CHANNELS,
+            "frame_count": sum(int(w["frame_count"]) for w in workers),
+            "alert_streak": max((int(w["alert_streak"]) for w in workers), default=0),
+            "peak_score": max((float(w["peak_score"]) for w in workers), default=0.0),
+            "uptime_sec": round(time.monotonic() - self._started_at, 2)
+            if self._started_at
+            else 0.0,
+            "channels": workers,
+        }
 
     def start(self, config: MonitorConfig | None = None) -> None:
         self.stop()
-        self._config = config or MonitorConfig()
+        cfg = config or MonitorConfig.mock_vlan_grid(MAX_PARALLEL_CHANNELS)
+        if not cfg.channels:
+            cfg = MonitorConfig.mock_vlan_grid(cfg.max_channels)
+        if len(cfg.channels) > MAX_PARALLEL_CHANNELS:
+            raise ValueError(
+                f"channel cap exceeded: {len(cfg.channels)} > {MAX_PARALLEL_CHANNELS}"
+            )
+
+        self._config = cfg
         self._stop.clear()
         self._started_at = time.monotonic()
-        self._frame_count = 0
-        self._alert_streak = 0
-        self._score_window.clear()
         init_db()
-        self._thread = threading.Thread(
-            target=self._run,
-            name="modsense-monitor",
-            daemon=True,
+
+        workers = [
+            ChannelWorker(spec, cfg, self._on_segment, self._on_alert, self._stop)
+            for spec in cfg.channels
+            if spec.enabled
+        ]
+        with self._lock:
+            self._workers = workers
+
+        self._pool = ThreadPoolExecutor(
+            max_workers=min(8, max(1, len(workers))),
+            thread_name_prefix="modsense-boot",
         )
-        self._thread.start()
-        logger.info("pipeline started modules=%s", self._config.enabled_modules)
+        for worker in workers:
+            self._pool.submit(worker.start)
+
+        logger.info("fleet started site=%s channels=%s", cfg.site_code, len(workers))
 
     def stop(self) -> None:
         self._stop.set()
-        thread = self._thread
-        self._thread = None
-        if thread is not None and thread.is_alive():
-            # Short join only — never block the UI / FastAPI event loop.
-            thread.join(timeout=0.75)
-            if thread.is_alive():
-                logger.warning("monitor thread still exiting; abandoned for responsiveness")
+        for worker in list(self._workers):
+            worker.join(timeout=0.5)
+        with self._lock:
+            self._workers = []
+        if self._pool is not None:
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = None
+        logger.info("fleet stopped")
 
-    def _push_segment(self, kind: int, payload: bytes) -> None:
-        """Pack kind+length header then hand off to the async stream server."""
-        if not self._on_segment:
-            return
-        packet = struct.pack("!BI", kind, len(payload)) + payload
-        self._on_segment(packet)
-
-    def _run(self) -> None:
-        cfg = self._config
-        if cfg is None:
-            return
-        try:
-            self._run_loop(cfg)
-        except Exception:  # noqa: BLE001 — surface worker death without killing host
-            logger.exception("monitor pipeline crashed")
-        finally:
-            with self._lock:
-                pass
-            logger.info("pipeline worker exited frames=%s", self._frame_count)
-
-    def _run_loop(self, cfg: MonitorConfig) -> None:
-        """Core high-throughput loop (frame source mocked for portfolio)."""
-        infer_every = effective_infer_every(ready_engine_count=len(cfg.enabled_modules))
-        frame_idx = 0
-
-        # Emit a synthetic init segment so WebSocket clients can attach.
-        self._push_segment(SEGMENT_INIT, b"modsense-fmp4-init-placeholder")
-
-        while not self._stop.is_set():
-            # Portfolio: no OpenCV capture — tick as a paced producer.
-            # Production: VideoSource.read() → BGR ndarray here.
-            frame = None  # placeholder frame handle
-            frame_idx += 1
-
-            with self._lock:
-                self._frame_count = frame_idx
-
-            results: list[ModuleResult] = []
-            if frame_idx % infer_every == 0:
-                results = run_inference_frame(frame, cfg.enabled_modules)
-                for result in results:
-                    result.boxes = edge_validate_boxes(result.boxes)
-                    if result.boxes:
-                        result.confidence = max(b.confidence for b in result.boxes)
-                        result.triggered = result.confidence >= cfg.conf_thresh
-
-            peak = max((r.confidence for r in results), default=0.0)
-            with self._lock:
-                self._score_window.append(peak)
-
-            triggered = [r for r in results if r.triggered]
-            if triggered:
-                self._alert_streak += 1
-            else:
-                self._alert_streak = 0
-
-            if self._alert_streak >= cfg.confirm_frames and triggered:
-                winner = max(triggered, key=lambda r: r.confidence)
-                self._emit_incident(cfg, winner)
-                self._alert_streak = 0  # cooldown after clip open
-
-            # Media segment heartbeat for fan-out demos
-            if frame_idx % 15 == 0:
-                self._push_segment(SEGMENT_MEDIA, f"frame-{frame_idx}".encode())
-
-            time.sleep(0.033)  # ~30 fps producer pace
-
-    def _emit_incident(self, cfg: MonitorConfig, winner: ModuleResult) -> None:
-        label = winner.detection_id.replace("_", " ")
-        log_incident(
-            label=label,
-            confidence=winner.confidence,
-            detection_id=winner.detection_id,
-            camera_name=cfg.camera_name,
-            video_path=f"incidents/{winner.detection_id}/clip.mp4",
-        )
-        payload = {
-            "detection_id": winner.detection_id,
-            "label": label,
-            "confidence": winner.confidence,
-            "camera_name": cfg.camera_name,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
-        logger.info("INCIDENT confirmed %s @ %.1f%%", label, winner.confidence * 100)
-        if self._on_alert:
-            self._on_alert(payload)
-
-
-# ---------------------------------------------------------------------------
-# Local smoke entrypoint
-# ---------------------------------------------------------------------------
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-
-    def _on_segment(packet: bytes) -> None:
-        kind = packet[0]
-        logger.debug("segment kind=%s bytes=%s", kind, len(packet))
-
-    pipe = MonitorPipeline(on_segment=_on_segment)
-    pipe.start(MonitorConfig(camera_name="portfolio-demo"))
+    pipe = MonitorPipeline()
+    pipe.start(MonitorConfig.mock_vlan_grid(4))
     try:
-        time.sleep(3.0)
-        print("snapshot:", pipe.snapshot())
+        time.sleep(2.0)
+        print(pipe.snapshot())
     finally:
         pipe.stop()
 

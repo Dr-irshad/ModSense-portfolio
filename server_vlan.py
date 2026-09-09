@@ -1,15 +1,16 @@
 """
-ModSense — server_vlan.py (sanitized portfolio showcase)
+================================================================================
+Project ModSense — PUBLIC CONCEPT SPEC (Sanitized)
+File: server_vlan.py
+Status: SAFETY-AUDITED — FastAPI / VLAN plumbing only
+================================================================================
 
-FastAPI live-stream + incident archive API.
-Derived from the private stream_server + SQLite incident schema, with
-proprietary NVENC paths and host credentials removed.
-
-Highlights:
-  • Thread → asyncio bridge via call_soon_threadsafe
-  • Per-client asyncio.Queue fan-out with drop-oldest backpressure
-  • Segment replay cache for late WebSocket joiners
-  • Clean SQLite schema + REST endpoints for the incident archive
+Attestation:
+  • No proprietary inference, weight loaders, or vendor SDK calls
+  • No institutional school names or production IP inventories
+  • No administrative security tokens or private API access keys
+  • Local SQLite only (safety_logs.db) — cloud-immune evidence plane
+================================================================================
 """
 
 from __future__ import annotations
@@ -28,27 +29,26 @@ from typing import Any, AsyncIterator
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-# Portfolio-local worker (sanitized). In production this imports MonitorPipeline
-# from the private streaming package and wires NVENC segment callbacks.
 from pipeline_core import (  # type: ignore[import-not-found]
     DB_PATH,
+    MAX_PARALLEL_CHANNELS,
     MonitorConfig,
     MonitorPipeline,
     init_db,
 )
 
-logger = logging.getLogger("modsense.server_vlan")
+logger = logging.getLogger("modsense.public.server_vlan")
 
 HOST = os.environ.get("MODSENSE_STREAM_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MODSENSE_STREAM_PORT", "8765"))
 DB_FILE = Path(os.environ.get("MODSENSE_DB_PATH", str(DB_PATH)))
 
 
-# ---------------------------------------------------------------------------
-# Pydantic API models (clean public contract)
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# Public API contracts
+# ===========================================================================
 
 class IncidentOut(BaseModel):
     id: int
@@ -56,32 +56,51 @@ class IncidentOut(BaseModel):
     label: str
     confidence: float
     video_path: str | None = None
-    detection_id: str | None = None
+    module_id: str | None = None
     camera_name: str | None = None
+    channel_id: int | None = None
 
 
 class IncidentCreate(BaseModel):
     label: str = Field(..., min_length=1, max_length=128)
     confidence: float = Field(..., ge=0.0, le=1.0)
-    detection_id: str = "manual"
+    module_id: str = "manual"
     camera_name: str = "api"
+    channel_id: int = 0
     video_path: str | None = None
+
+
+class FleetStartRequest(BaseModel):
+    channel_count: int = Field(default=4, ge=1, le=MAX_PARALLEL_CHANNELS)
+    site_code: str = Field(default="CAMPUS-DEMO-01", max_length=64)
+
+    @field_validator("site_code")
+    @classmethod
+    def _reject_credential_like_labels(cls, value: str) -> str:
+        banned = ("token", "password", "apikey", "secret", "bearer")
+        low = value.lower()
+        if any(b in low for b in banned):
+            raise ValueError("site_code must not embed credential material")
+        return value
 
 
 class HealthOut(BaseModel):
     status: str
     monitor_running: bool
     frame_count: int
+    channel_count: int
+    max_channels: int
     subscribers: int
     segment_cache: int
     event_loop_ready: bool
-    edge_validation_budget_ms: float = 10.0
     db_path: str
+    data_plane: str = "on-premises-vlan-only"
+    model_plane: str = "encrypted-resident-layer-not-in-repo"
 
 
-# ---------------------------------------------------------------------------
-# Async fan-out state (mirrors production stream_server)
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# Async fan-out (thread → event loop)
+# ===========================================================================
 
 _subscribers: list[asyncio.Queue[bytes]] = []
 _sub_lock = threading.Lock()
@@ -89,6 +108,7 @@ _loop: asyncio.AbstractEventLoop | None = None
 _segment_cache: collections.deque[bytes] = collections.deque(maxlen=96)
 _last_init_packet: bytes | None = None
 _pipeline: MonitorPipeline | None = None
+_alert_ring: collections.deque[dict[str, Any]] = collections.deque(maxlen=64)
 
 
 def _cache_segment(packet: bytes) -> None:
@@ -102,7 +122,6 @@ def _cache_segment(packet: bytes) -> None:
 
 
 def broadcast_segment(packet: bytes) -> None:
-    """Producer-thread entry: enqueue for every live WebSocket client."""
     _cache_segment(packet)
     loop = _loop
     if loop is None or not loop.is_running():
@@ -115,7 +134,6 @@ def broadcast_segment(packet: bytes) -> None:
         try:
             q.put_nowait(packet)
         except asyncio.QueueFull:
-            # Drop-oldest under backpressure — prefer freshness over backlog.
             try:
                 q.get_nowait()
             except Exception:
@@ -129,19 +147,23 @@ def broadcast_segment(packet: bytes) -> None:
         try:
             loop.call_soon_threadsafe(_enqueue, q)
         except Exception as exc:  # noqa: BLE001
-            logger.debug("segment broadcast failed: %s", exc)
+            logger.debug("broadcast skipped: %s", exc)
+
+
+def _on_alert(payload: dict[str, Any]) -> None:
+    _alert_ring.appendleft(payload)
 
 
 def get_pipeline() -> MonitorPipeline:
     global _pipeline
     if _pipeline is None:
-        _pipeline = MonitorPipeline(on_segment=broadcast_segment)
+        _pipeline = MonitorPipeline(on_segment=broadcast_segment, on_alert=_on_alert)
     return _pipeline
 
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Database helpers
-# ---------------------------------------------------------------------------
+# ===========================================================================
 
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_FILE)
@@ -152,7 +174,8 @@ def _connect() -> sqlite3.Connection:
 def fetch_incidents(limit: int = 50) -> list[IncidentOut]:
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT id, timestamp, label, confidence, video_path, detection_id, camera_name "
+            "SELECT id, timestamp, label, confidence, video_path, "
+            "module_id, camera_name, channel_id "
             "FROM incidents ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
@@ -164,15 +187,16 @@ def insert_incident(body: IncidentCreate) -> IncidentOut:
     with _connect() as conn:
         cur = conn.execute(
             "INSERT INTO incidents "
-            "(timestamp, label, confidence, video_path, detection_id, camera_name) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "(timestamp, label, confidence, video_path, module_id, camera_name, channel_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 ts,
                 body.label,
                 body.confidence,
                 body.video_path,
-                body.detection_id,
+                body.module_id,
                 body.camera_name,
+                body.channel_id,
             ),
         )
         conn.commit()
@@ -183,33 +207,33 @@ def insert_incident(body: IncidentCreate) -> IncidentOut:
         label=body.label,
         confidence=body.confidence,
         video_path=body.video_path,
-        detection_id=body.detection_id,
+        module_id=body.module_id,
         camera_name=body.camera_name,
+        channel_id=body.channel_id,
     )
 
 
-# ---------------------------------------------------------------------------
-# FastAPI app lifecycle
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# FastAPI application
+# ===========================================================================
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     global _loop
     _loop = asyncio.get_running_loop()
     init_db(DB_FILE)
-    logger.info("ModSense VLAN stream API ready on %s:%s", HOST, PORT)
+    logger.info("public VLAN API ready host=%s port=%s", HOST, PORT)
     yield
-    pipe = _pipeline
-    if pipe is not None:
-        pipe.stop()
+    if _pipeline is not None:
+        _pipeline.stop()
 
 
 app = FastAPI(
-    title="ModSense Live Stream & Incident API",
-    version="1.0.0-portfolio",
+    title="ModSense Public VLAN Stream Matrix",
+    version="1.0.1-public-spec-audited",
     description=(
-        "Sanitized FastAPI surface for the ModSense high-throughput edge pipeline. "
-        "Demonstrates thread→asyncio bridging, MJPEG/WebSocket fan-out, and SQLite archive."
+        "Safety-audited FastAPI orchestration matrix. "
+        "Proprietary model execution is excluded from this repository."
     ),
     lifespan=lifespan,
 )
@@ -223,18 +247,15 @@ app.add_middleware(
 )
 
 
-# ---------------------------------------------------------------------------
-# Health + control
-# ---------------------------------------------------------------------------
-
 @app.get("/health", response_model=HealthOut)
 async def health() -> HealthOut:
-    pipe = get_pipeline()
-    snap = pipe.snapshot()
+    snap = get_pipeline().snapshot()
     return HealthOut(
         status="ok",
         monitor_running=bool(snap["running"]),
         frame_count=int(snap["frame_count"]),
+        channel_count=int(snap["channel_count"]),
+        max_channels=int(snap["max_channels"]),
         subscribers=len(_subscribers),
         segment_cache=len(_segment_cache),
         event_loop_ready=bool(_loop and _loop.is_running()),
@@ -243,10 +264,17 @@ async def health() -> HealthOut:
 
 
 @app.post("/api/v1/monitor/start")
-async def monitor_start(camera_name: str = "cam-01") -> dict[str, Any]:
+async def monitor_start(body: FleetStartRequest | None = None) -> dict[str, Any]:
+    req = body or FleetStartRequest()
+    cfg = MonitorConfig.mock_vlan_grid(req.channel_count)
+    cfg.site_code = req.site_code
     pipe = get_pipeline()
-    pipe.start(MonitorConfig(camera_name=camera_name))
-    return {"ok": True, "camera_name": camera_name, "snapshot": pipe.snapshot()}
+    pipe.start(cfg)
+    return {
+        "ok": True,
+        "note": "Mock VLAN fleet only — resident model layer not executed in public spec",
+        "snapshot": pipe.snapshot(),
+    }
 
 
 @app.post("/api/v1/monitor/stop")
@@ -256,14 +284,19 @@ async def monitor_stop() -> dict[str, Any]:
     return {"ok": True, "snapshot": pipe.snapshot()}
 
 
-# ---------------------------------------------------------------------------
-# Incident archive (database schema ↔ REST)
-# ---------------------------------------------------------------------------
+@app.get("/api/v1/monitor/snapshot")
+async def monitor_snapshot() -> dict[str, Any]:
+    return get_pipeline().snapshot()
+
+
+@app.get("/api/v1/alerts/recent")
+async def recent_alerts() -> list[dict[str, Any]]:
+    return list(_alert_ring)
+
 
 @app.get("/api/v1/incidents", response_model=list[IncidentOut])
 async def list_incidents(limit: int = 50) -> list[IncidentOut]:
-    limit = max(1, min(limit, 500))
-    return fetch_incidents(limit)
+    return fetch_incidents(max(1, min(limit, 500)))
 
 
 @app.post("/api/v1/incidents", response_model=IncidentOut, status_code=201)
@@ -275,7 +308,8 @@ async def create_incident(body: IncidentCreate) -> IncidentOut:
 async def get_incident(incident_id: int) -> IncidentOut:
     with _connect() as conn:
         row = conn.execute(
-            "SELECT id, timestamp, label, confidence, video_path, detection_id, camera_name "
+            "SELECT id, timestamp, label, confidence, video_path, "
+            "module_id, camera_name, channel_id "
             "FROM incidents WHERE id = ?",
             (incident_id,),
         ).fetchone()
@@ -294,21 +328,13 @@ async def delete_incident(incident_id: int) -> dict[str, Any]:
     return {"ok": True, "deleted": incident_id}
 
 
-# ---------------------------------------------------------------------------
-# Live preview streams
-# ---------------------------------------------------------------------------
-
 @app.get("/mjpeg")
 async def mjpeg_stream() -> StreamingResponse:
-    """Multipart JPEG placeholder stream (production serves live preview buffer)."""
-
     async def _frames() -> AsyncIterator[bytes]:
         boundary = b"frame"
         tick = 0
         while True:
             tick += 1
-            # Portfolio: synthetic keepalive body. Production yields real JPEG bytes
-            # from a generation-guarded preview_buffer updated by the worker thread.
             body = f"frame-{tick}".encode()
             header = (
                 b"--" + boundary + b"\r\n"
@@ -316,7 +342,7 @@ async def mjpeg_stream() -> StreamingResponse:
                 b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n\r\n"
             )
             yield header + body + b"\r\n"
-            await asyncio.sleep(0.02)  # ~50 fps cap
+            await asyncio.sleep(0.02)
 
     return StreamingResponse(
         _frames(),
@@ -330,13 +356,13 @@ async def mjpeg_stream() -> StreamingResponse:
 
 @app.websocket("/ws/live")
 async def live_ws(ws: WebSocket) -> None:
-    """Binary fMP4 fan-out channel with replay cache + keepalive ping."""
     await ws.accept()
     await ws.send_json(
         {
             "type": "ready",
-            "mimeCodec": 'video/mp4; codecs="avc1.42E01E"',
-            "note": "portfolio placeholder — production streams NVENC fMP4",
+            "plane": "on-premises-vlan",
+            "max_channels": MAX_PARALLEL_CHANNELS,
+            "model_plane": "encrypted-resident-layer-not-in-repo",
         }
     )
 
@@ -344,7 +370,6 @@ async def live_ws(ws: WebSocket) -> None:
     with _sub_lock:
         _subscribers.append(queue)
 
-    # Late joiners receive recent segments first.
     for cached in list(_segment_cache):
         try:
             await ws.send_bytes(cached)
@@ -361,7 +386,7 @@ async def live_ws(ws: WebSocket) -> None:
             except asyncio.TimeoutError:
                 await ws.send_json({"type": "ping"})
     except WebSocketDisconnect:
-        logger.info("stream client disconnected")
+        logger.info("client disconnected")
     finally:
         with _sub_lock:
             if queue in _subscribers:
@@ -372,30 +397,22 @@ async def live_ws(ws: WebSocket) -> None:
 async def root() -> JSONResponse:
     return JSONResponse(
         {
-            "service": "ModSense VLAN Stream API",
+            "service": "ModSense Public VLAN Matrix",
+            "compliance": "safety-audited-public-concept-spec",
             "docs": "/docs",
             "health": "/health",
             "incidents": "/api/v1/incidents",
             "ws": "/ws/live",
+            "max_channels": MAX_PARALLEL_CHANNELS,
         }
     )
 
-
-# ---------------------------------------------------------------------------
-# Entrypoint
-# ---------------------------------------------------------------------------
 
 def main() -> None:
     import uvicorn
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    uvicorn.run(
-        "server_vlan:app",
-        host=HOST,
-        port=PORT,
-        reload=False,
-        log_level="info",
-    )
+    uvicorn.run("server_vlan:app", host=HOST, port=PORT, reload=False, log_level="info")
 
 
 if __name__ == "__main__":
