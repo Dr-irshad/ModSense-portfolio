@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ModSense — live demo</title>
+  <style>
+    :root {
+      --bg: #07111c;
+      --panel: #0e1a28;
+      --line: #1e3348;
+      --text: #e8f0f7;
+      --muted: #8aa0b5;
+      --accent: #1b7fd4;
+      --ok: #2db87a;
+      --warn: #e2a23a;
+      --alert: #e35d5d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Segoe UI, system-ui, sans-serif;
+      background: radial-gradient(1200px 600px at 10% -10%, #123052 0%, var(--bg) 55%);
+      color: var(--text);
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 18px 24px;
+      border-bottom: 1px solid var(--line);
+    }
+    header img { height: 56px; background: #fff; border-radius: 10px; padding: 6px; }
+    header h1 { margin: 0; font-size: 1.25rem; letter-spacing: .04em; }
+    header p { margin: 4px 0 0; color: var(--muted); font-size: .9rem; }
+    main { padding: 20px 24px 48px; display: grid; gap: 16px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 900px) { .row { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .chip {
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: .8rem;
+      color: var(--muted);
+    }
+    .chip.on { color: var(--ok); border-color: #1e5c40; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      border-radius: 8px;
+      padding: 8px 12px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button.ghost { background: #1a2c40; }
+    table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+    th { color: var(--muted); font-weight: 600; }
+    .feed { max-height: 280px; overflow: auto; }
+    .alert {
+      border-left: 3px solid var(--alert);
+      padding: 8px 10px;
+      margin-bottom: 8px;
+      background: #1a1014;
+      border-radius: 6px;
+    }
+    .alert b { color: #ffd0d0; }
+    .meta { color: var(--muted); font-size: .8rem; }
+    a { color: #7ec2ff; }
+  </style>
+</head>
+<body>
+  <header>
+    <img src="/assets/logo.png" alt="ModSense logo" />
+    <div>
+      <h1>ModSense — on-prem CCTV safety</h1>
+      <p>Public demo: synthetic alerts on a mock 24-camera edge fleet. Weights are not in this repo.</p>
+    </div>
+  </header>
+  <main>
+    <section class="card">
+      <strong>Fleet status</strong>
+      <div class="chips" id="chips">loading…</div>
+      <div class="actions">
+        <button onclick="startFleet(4)">Start 4 cameras</button>
+        <button class="ghost" onclick="startFleet(8)">Start 8 cameras</button>
+        <button class="ghost" onclick="stopFleet()">Stop</button>
+        <a href="/docs">Open API docs</a>
+      </div>
+    </section>
+    <div class="row">
+      <section class="card">
+        <strong>Live alerts</strong>
+        <p class="meta">Confirm-3-frames path. Demo events rotate fight, knife, vape, fall, fire.</p>
+        <div class="feed" id="alerts"></div>
+      </section>
+      <section class="card">
+        <strong>SQLite evidence log</strong>
+        <div class="feed">
+          <table>
+            <thead>
+              <tr><th>Time</th><th>Camera</th><th>Event</th><th>Conf.</th></tr>
+            </thead>
+            <tbody id="incidents"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script>
+    async function startFleet(n) {
+      await fetch("/api/v1/monitor/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel_count: n, site_code: "CAMPUS-DEMO-01" })
+      });
+      refresh();
+    }
+    async function stopFleet() {
+      await fetch("/api/v1/monitor/stop", { method: "POST" });
+      refresh();
+    }
+    function pct(v) { return (Number(v) * 100).toFixed(0) + "%"; }
+    async function refresh() {
+      const [health, alerts, incidents] = await Promise.all([
+        fetch("/health").then(r => r.json()),
+        fetch("/api/v1/alerts/recent").then(r => r.json()),
+        fetch("/api/v1/incidents?limit=12").then(r => r.json()),
+      ]);
+      document.getElementById("chips").innerHTML = [
+        chip("API", "ok"),
+        chip(health.monitor_running ? "Monitoring" : "Idle", health.monitor_running),
+        chip(health.demo_mode ? "Demo mode" : "Stub only", health.demo_mode),
+        chip(health.channel_count + " cameras"),
+        chip(health.frame_count + " frames"),
+        chip(health.data_plane || "on-premises")
+      ].join("");
+      document.getElementById("alerts").innerHTML = alerts.length
+        ? alerts.map(a => `<div class="alert"><b>${a.label}</b> on ${a.camera_name}
+            <div class="meta">${pct(a.confidence)} · ${a.timestamp}</div></div>`).join("")
+        : "<p class='meta'>No alerts yet — wait a few seconds after start.</p>";
+      document.getElementById("incidents").innerHTML = incidents.map(row =>
+        `<tr><td>${row.timestamp}</td><td>${row.camera_name || ""}</td>
+         <td>${row.label}</td><td>${pct(row.confidence)}</td></tr>`
+      ).join("") || "<tr><td colspan='4' class='meta'>Empty</td></tr>";
+    }
+    function chip(label, on) {
+      return `<span class="chip ${on ? "on" : ""}">${label}</span>`;
+    }
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>

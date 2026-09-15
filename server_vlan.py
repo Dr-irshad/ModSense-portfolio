@@ -1,21 +1,17 @@
 """
-================================================================================
-Project ModSense — PUBLIC CONCEPT SPEC (Sanitized)
+ModSense — PUBLIC ARCHITECTURE SAMPLE
 File: server_vlan.py
-Status: SAFETY-AUDITED — FastAPI / VLAN plumbing only
-================================================================================
 
-Attestation:
-  • No proprietary inference, weight loaders, or vendor SDK calls
-  • No institutional school names or production IP inventories
-  • No administrative security tokens or private API access keys
-  • Local SQLite only (safety_logs.db) — cloud-immune evidence plane
-================================================================================
+Headless FastAPI matrix: health, fleet start/stop, incident CRUD, alert ring,
+placeholder MJPEG, WebSocket fan-out with drop-oldest backpressure.
+
+A live demo page is served at / so reviewers see alerts without opening /docs.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import collections
 import logging
 import os
@@ -28,7 +24,8 @@ from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from pipeline_core import (  # type: ignore[import-not-found]
@@ -36,6 +33,7 @@ from pipeline_core import (  # type: ignore[import-not-found]
     MAX_PARALLEL_CHANNELS,
     MonitorConfig,
     MonitorPipeline,
+    demo_mode_enabled,
     init_db,
 )
 
@@ -44,6 +42,23 @@ logger = logging.getLogger("modsense.public.server_vlan")
 HOST = os.environ.get("MODSENSE_STREAM_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MODSENSE_STREAM_PORT", "8765"))
 DB_FILE = Path(os.environ.get("MODSENSE_DB_PATH", str(DB_PATH)))
+HERE = Path(__file__).resolve().parent
+ASSETS = HERE / "assets"
+DEMO_HTML = HERE / "demo.html"
+
+# 1×1 JPEG so /mjpeg is a valid multipart stream (preview is a placeholder).
+_PLACEHOLDER_JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRof"
+    "Hh0aHBwgJCQgICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwh"
+    "MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/"
+    "wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAA"
+    "AAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA"
+    "/9oADAMBAAIQAxAAAAGcP//Z"
+)
+
+
+def _env_flag(name: str, default: str = "1") -> bool:
+    return os.environ.get(name, default).strip().lower() not in {"0", "false", "no", "off"}
 
 
 # ===========================================================================
@@ -87,6 +102,7 @@ class FleetStartRequest(BaseModel):
 class HealthOut(BaseModel):
     status: str
     monitor_running: bool
+    demo_mode: bool
     frame_count: int
     channel_count: int
     max_channels: int
@@ -94,8 +110,8 @@ class HealthOut(BaseModel):
     segment_cache: int
     event_loop_ready: bool
     db_path: str
-    data_plane: str = "on-premises-vlan-only"
-    model_plane: str = "encrypted-resident-layer-not-in-repo"
+    data_plane: str = "on-premises"
+    detector_status: str = "not-included-in-this-repo"
 
 
 # ===========================================================================
@@ -179,7 +195,7 @@ def fetch_incidents(limit: int = 50) -> list[IncidentOut]:
             "FROM incidents ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
-    return [IncidentOut(**dict(row)) for row in rows]
+        return [IncidentOut(**dict(row)) for row in rows]
 
 
 def insert_incident(body: IncidentCreate) -> IncidentOut:
@@ -213,6 +229,19 @@ def insert_incident(body: IncidentCreate) -> IncidentOut:
     )
 
 
+def _autostart_fleet() -> None:
+    if not _env_flag("MODSENSE_AUTOSTART", "1"):
+        return
+    try:
+        n = int(os.environ.get("MODSENSE_AUTOSTART_CHANNELS", "4"))
+    except ValueError:
+        n = 4
+    n = max(1, min(n, MAX_PARALLEL_CHANNELS))
+    pipe = get_pipeline()
+    pipe.start(MonitorConfig.mock_vlan_grid(n))
+    logger.info("autostart fleet channels=%s", n)
+
+
 # ===========================================================================
 # FastAPI application
 # ===========================================================================
@@ -222,6 +251,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     global _loop
     _loop = asyncio.get_running_loop()
     init_db(DB_FILE)
+    _autostart_fleet()
     logger.info("public VLAN API ready host=%s port=%s", HOST, PORT)
     yield
     if _pipeline is not None:
@@ -229,11 +259,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(
-    title="ModSense Public VLAN Stream Matrix",
-    version="1.0.1-public-spec-audited",
+    title="ModSense On-Prem Safety API",
+    version="1.1.0-hackathon",
     description=(
-        "Safety-audited FastAPI orchestration matrix. "
-        "Proprietary model execution is excluded from this repository."
+        "Public orchestration sample for ModSense. "
+        "Licensed detectors are not included; demo mode emits synthetic alerts."
     ),
     lifespan=lifespan,
 )
@@ -241,10 +271,40 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+if ASSETS.is_dir():
+    app.mount("/assets", StaticFiles(directory=ASSETS), name="assets")
+
+
+@app.get("/", response_class=HTMLResponse)
+async def root() -> HTMLResponse:
+    if DEMO_HTML.is_file():
+        return HTMLResponse(DEMO_HTML.read_text(encoding="utf-8"))
+    return HTMLResponse(
+        "<p>ModSense API. Open <a href='/docs'>/docs</a> or "
+        "<a href='/health'>/health</a>.</p>"
+    )
+
+
+@app.get("/api")
+async def api_index() -> JSONResponse:
+    return JSONResponse(
+        {
+            "service": "ModSense On-Prem Safety API",
+            "demo": "/",
+            "docs": "/docs",
+            "health": "/health",
+            "incidents": "/api/v1/incidents",
+            "alerts": "/api/v1/alerts/recent",
+            "ws": "/ws/live",
+            "max_channels": MAX_PARALLEL_CHANNELS,
+            "demo_mode": demo_mode_enabled(),
+        }
+    )
 
 
 @app.get("/health", response_model=HealthOut)
@@ -253,6 +313,7 @@ async def health() -> HealthOut:
     return HealthOut(
         status="ok",
         monitor_running=bool(snap["running"]),
+        demo_mode=bool(snap.get("demo_mode")),
         frame_count=int(snap["frame_count"]),
         channel_count=int(snap["channel_count"]),
         max_channels=int(snap["max_channels"]),
@@ -272,7 +333,7 @@ async def monitor_start(body: FleetStartRequest | None = None) -> dict[str, Any]
     pipe.start(cfg)
     return {
         "ok": True,
-        "note": "Mock VLAN fleet only — resident model layer not executed in public spec",
+        "note": "Mock VLAN fleet. Demo alerts are synthetic; weights are not in this repo.",
         "snapshot": pipe.snapshot(),
     }
 
@@ -313,9 +374,9 @@ async def get_incident(incident_id: int) -> IncidentOut:
             "FROM incidents WHERE id = ?",
             (incident_id,),
         ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Incident not found")
-    return IncidentOut(**dict(row))
+        if row is None:
+            raise HTTPException(status_code=404, detail="Incident not found")
+        return IncidentOut(**dict(row))
 
 
 @app.delete("/api/v1/incidents/{incident_id}")
@@ -325,24 +386,21 @@ async def delete_incident(incident_id: int) -> dict[str, Any]:
         conn.commit()
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Incident not found")
-    return {"ok": True, "deleted": incident_id}
+        return {"ok": True, "deleted": incident_id}
 
 
 @app.get("/mjpeg")
 async def mjpeg_stream() -> StreamingResponse:
     async def _frames() -> AsyncIterator[bytes]:
         boundary = b"frame"
-        tick = 0
         while True:
-            tick += 1
-            body = f"frame-{tick}".encode()
             header = (
                 b"--" + boundary + b"\r\n"
                 b"Content-Type: image/jpeg\r\n"
-                b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n\r\n"
+                b"Content-Length: " + str(len(_PLACEHOLDER_JPEG)).encode("ascii") + b"\r\n\r\n"
             )
-            yield header + body + b"\r\n"
-            await asyncio.sleep(0.02)
+            yield header + _PLACEHOLDER_JPEG + b"\r\n"
+            await asyncio.sleep(0.5)
 
     return StreamingResponse(
         _frames(),
@@ -354,15 +412,23 @@ async def mjpeg_stream() -> StreamingResponse:
     )
 
 
+@app.get("/demo.mp4")
+async def demo_mp4() -> FileResponse:
+    path = ASSETS / "demo.mp4"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="assets/demo.mp4 not found")
+    return FileResponse(path, media_type="video/mp4")
+
+
 @app.websocket("/ws/live")
 async def live_ws(ws: WebSocket) -> None:
     await ws.accept()
     await ws.send_json(
         {
             "type": "ready",
-            "plane": "on-premises-vlan",
+            "plane": "on-premises",
             "max_channels": MAX_PARALLEL_CHANNELS,
-            "model_plane": "encrypted-resident-layer-not-in-repo",
+            "demo_mode": demo_mode_enabled(),
         }
     )
 
@@ -391,21 +457,6 @@ async def live_ws(ws: WebSocket) -> None:
         with _sub_lock:
             if queue in _subscribers:
                 _subscribers.remove(queue)
-
-
-@app.get("/")
-async def root() -> JSONResponse:
-    return JSONResponse(
-        {
-            "service": "ModSense Public VLAN Matrix",
-            "compliance": "safety-audited-public-concept-spec",
-            "docs": "/docs",
-            "health": "/health",
-            "incidents": "/api/v1/incidents",
-            "ws": "/ws/live",
-            "max_channels": MAX_PARALLEL_CHANNELS,
-        }
-    )
 
 
 def main() -> None:
