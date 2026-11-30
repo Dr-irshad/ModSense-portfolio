@@ -42,20 +42,36 @@ TICK_SEC = 0.033
 DEMO_PERIOD_FRAMES = 150  # ~5s between events per staggered camera
 DEMO_HOLD_FRAMES = 10
 
+# Same set as the public demo video, plus the other licensed toggles.
+# Fall is one module. It is not the product.
 PUBLIC_MODULES: tuple[str, ...] = (
-    "falls_medical",
     "fights_aggression",
-    "edged_weapons",
+    "firearms",
     "vaping_smoking",
+    "edged_weapons",
+    "falls_medical",
+    "intrusion",
+    "unattended_bag",
+    "theft",
     "fire_smoke",
+    "abuse_patterns",
+    "slip_trip_fall",
+    "loitering",
 )
 
 MODULE_LABELS: dict[str, str] = {
-    "fights_aggression": "Fight / aggression",
-    "edged_weapons": "Knife / edged weapon",
-    "vaping_smoking": "Vaping / smoking",
-    "falls_medical": "Fall / medical distress",
+    "fights_aggression": "Violence / physical incident",
+    "firearms": "Firearm",
+    "vaping_smoking": "Vape / cigarette",
+    "edged_weapons": "Knife",
+    "falls_medical": "Fall",
+    "intrusion": "Intruder",
+    "unattended_bag": "Abandoned object",
+    "theft": "Theft",
     "fire_smoke": "Fire / smoke",
+    "abuse_patterns": "Abuse pattern",
+    "slip_trip_fall": "Slip-trip",
+    "loitering": "Loitering",
 }
 
 
