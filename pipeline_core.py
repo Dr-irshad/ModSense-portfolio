@@ -43,10 +43,10 @@ DEMO_PERIOD_FRAMES = 150  # ~5s between events per staggered camera
 DEMO_HOLD_FRAMES = 10
 
 PUBLIC_MODULES: tuple[str, ...] = (
+    "falls_medical",
     "fights_aggression",
     "edged_weapons",
     "vaping_smoking",
-    "falls_medical",
     "fire_smoke",
 )
 
@@ -187,7 +187,7 @@ def _demo_results(
     offset = (channel_id - 1) * (DEMO_PERIOD_FRAMES // 4)
     phase = (frame_idx + offset) % DEMO_PERIOD_FRAMES
     cycle = (frame_idx + offset) // DEMO_PERIOD_FRAMES
-    winner_id = catalog[(channel_id + cycle) % len(catalog)]
+    winner_id = catalog[(channel_id - 1 + cycle) % len(catalog)]
     active = phase < DEMO_HOLD_FRAMES
 
     results: list[ModuleResult] = []

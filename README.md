@@ -1,9 +1,13 @@
 # ModSense
 
-**Turns existing CCTV into on-prem safety alerts — fight, knife, vape, fall, and fire — in about 1–2 seconds. Video stays on the campus network.**
+**Behaviour and safety events from ordinary video. The cameras stay on the local network.**
+
+Fall and collapse is the worked measurement. A pose estimate supplies the hip midpoint and the shoulder line. A fall is a remembered descent, then a still posture on the floor, then continued stillness for prolonged lying. Fight, weapon, vape, and fire modules share that same camera path. They are not the only thing the system does.
+
+This public repository contains that fall decision and the on-prem alert path. Licensed weights are not included. Demo mode emits synthetic alerts so the confirm, log, and dashboard can be watched without a camera.
 
 <p align="center">
-  <img src="assets/logo.png" alt="ModSense — AI Security Platform" width="280" />
+  <img src="assets/logo.png" alt="ModSense" width="280" />
 </p>
 
 <p align="center">
@@ -13,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="assets/demo.mp4"><strong>▶ Watch the annotated demo</strong></a>
+  <a href="assets/demo.mp4"><strong>Watch the annotated demo</strong></a>
   ·
   <a href="https://modgenix.com">modgenix.com</a>
   ·
@@ -21,32 +25,43 @@
 </p>
 
 ```text
-CCTV (RTSP) → on-prem edge box → detect → confirm 3 frames → clip + JSON alert
+video → pose (hip, shoulders) → fall rule → confirm 3 frames → local clip + JSON
                                               ↓
-                         local dashboard / phone / security desk
+                         local dashboard / phone / desk
 ```
-
-This public repo is the **architecture sample** judges can clone. Licensed YOLO weights are not included. A built-in **demo mode** still emits live alerts so you can see the plumbing work.
 
 ---
 
-## Problem
+## How a fall is decided
 
-Most campuses already have cameras. Review is still after the fact. Staff cannot watch 24 feeds at once, and sending video to the cloud is a privacy non-starter under Hong Kong PDPO.
+`fall_rule.py` is the audited decision. It does not load a network. Image y grows downward and is divided by the frame height. Joints 11 and 12 are the hip midpoint. Joints 5 and 6 are the shoulder line.
 
-## What ModSense does
+| Test | Rule |
+| :--- | :--- |
+| Descent | Hip vertical velocity at least 0.90 and shoulder velocity at least 0.45, remembered for 2.0 s |
+| Fall | Hip at or below 0.72, shoulders at or below 0.60, both speeds at or below 0.08, and the remembered descent |
+| Prolonged lying | That still floor posture continues for 60 s |
+| Clear | Hip and shoulders leave the floor region |
 
-Run an edge box on the same VLAN as the cameras. When a licensed module fires and holds for **3 consecutive frames**, the box writes a local clip + SQLite row and pushes a JSON alert. No cloud required.
+```bash
+python fall_rule.py
+```
 
-| Module | What it looks for | Status in product |
+The printed trace is a schematic, not a recorded person. An appearance model can also score fall against normal. The kinematic rule is the one a later behaviour code can check, because it names the joints, the velocities, and the time window.
+
+---
+
+## What else shares the camera path
+
+| Module | What it looks for | In this repository |
 | :--- | :--- | :--- |
-| `fights_aggression` | Physical fight / aggression | Live |
-| `edged_weapons` | Visible knife / blade | Live |
-| `vaping_smoking` | Indoor vape / smoke | Live |
-| `falls_medical` | Collapse / medical distress | Live |
-| `fire_smoke` | Fire / smoke | In progress / demo slot |
+| `falls_medical` | Collapse, then prolonged lying | Decision rule in `fall_rule.py` |
+| `fights_aggression` | Physical fight / aggression | Alert path only |
+| `edged_weapons` | Visible knife / blade | Alert path only |
+| `vaping_smoking` | Indoor vape / smoke | Alert path only |
+| `fire_smoke` | Fire / smoke | Alert path only |
 
-Customers license only the modules they need. The same dashboard adapts per site.
+A site turns on the modules it needs. The dashboard is the same.
 
 ---
 
@@ -63,16 +78,15 @@ Then open:
 - [http://127.0.0.1:8765/docs](http://127.0.0.1:8765/docs) — FastAPI
 - [http://127.0.0.1:8765/health](http://127.0.0.1:8765/health) — fleet snapshot
 
-Four mock cameras start automatically. Within a few seconds you should see **Fight / Knife / Vape / Fall / Fire** events appear on the board and in `safety_logs.db`.
+Four mock cameras start automatically. The first events are falls, then the other modules, on the board and in `safety_logs.db`. Those board events are synthetic. The fall numbers above are the decision; the board only shows that a confirmed alert is stored locally.
 
 ```bash
-# optional
 POST /api/v1/monitor/start   {"channel_count": 8, "site_code": "CAMPUS-DEMO-01"}
 GET  /api/v1/alerts/recent
 GET  /api/v1/incidents
 ```
 
-Set `MODSENSE_DEMO=0` to silence synthetic detections (pure stub). Set `MODSENSE_AUTOSTART=0` if you want a quiet process until you hit Start.
+Set `MODSENSE_DEMO=0` to silence synthetic detections. Set `MODSENSE_AUTOSTART=0` to wait until Start is pressed.
 
 ---
 
@@ -80,11 +94,13 @@ Set `MODSENSE_DEMO=0` to silence synthetic detections (pure stub). Set `MODSENSE
 
 ```mermaid
 flowchart LR
-  cams[Campus CCTV<br/>up to 24 RTSP] --> edge[On-prem edge box]
+  cams[Ordinary video<br/>up to 24 streams] --> edge[On-prem edge box]
   edge --> fleet[MonitorPipeline<br/>adaptive stride]
   edge --> api[FastAPI + WebSocket]
-  fleet --> stub[Detector slot<br/>weights not in repo]
-  stub --> confirm[Confirm 3 frames]
+  fleet --> rule[Fall rule<br/>fall_rule.py]
+  fleet --> stub[Other modules<br/>weights not in repo]
+  rule --> confirm[Confirm 3 frames]
+  stub --> confirm
   confirm --> db[(Local SQLite)]
   confirm --> api
   api --> desk[Dashboard / phone / desk]
@@ -92,32 +108,35 @@ flowchart LR
 
 | Piece | File | Role |
 | :--- | :--- | :--- |
-| Camera fleet | `pipeline_core.py` | Up to 24 daemon lanes, stride, confirm window, SQLite |
+| Fall decision | `fall_rule.py` | Hip and shoulder velocities, floor test, prolonged lying |
+| Camera fleet | `pipeline_core.py` | Up to 24 lanes, stride, confirm window, SQLite |
 | HTTP / WS | `server_vlan.py` | Health, start/stop, incidents, alert ring, demo page |
-| Demo UI | `demo.html` | Judge-facing live board |
+| Demo UI | `demo.html` | Live board |
 
-Production injects the licensed engines into `invoke_resident_model_slot()`. This repo never loads `.pt` / `.onnx` files.
+Production runs the pose model in front of `fall_rule.py` and injects the other engines at `invoke_resident_model_slot()`. This repository does not load `.pt` or `.onnx` files.
 
 ---
 
-## Numbers we will stand behind
+## Numbers this sample stands behind
 
 | Metric | Value |
 | :--- | :--- |
-| Alert confirmation | 3 consecutive positive frames |
-| Camera lanes on one box | Up to 24 RTSP channels |
-| Typical alert time (product) | About 1–2 seconds after the event is visible |
-| Data plane | On-prem SQLite + private VLAN — cloud optional, not required |
+| Fall descent | Hip velocity ≥ 0.90, shoulder velocity ≥ 0.45, remembered 2.0 s |
+| Fall posture | Hip ≥ 0.72, shoulders ≥ 0.60, speeds ≤ 0.08 |
+| Prolonged lying | 60 s of that still posture |
+| Alert confirmation | 3 consecutive positive frames on the camera path |
+| Camera lanes on one box | Up to 24 streams |
+| Data plane | On-prem SQLite. Cloud is optional. |
 
-We do **not** claim sub-10 ms multi-class YOLO on 24 streams. The public mock ticks at ~30 Hz so the confirm window is easy to watch.
+The public mock ticks at about 30 Hz so the confirm window is easy to watch. That tick is not a claim about model latency.
 
 ---
 
 ## Privacy
 
-- Inference is designed to run on-prem (campus / factory / hospital VLAN).
+- Inference is designed to run on the same network as the cameras.
 - Evidence is a local SQLite file (`safety_logs.db`) plus clip sidecars.
-- This sample uses fake RTSP URLs (`rtsp://192.168.1.X/stream`) and site code `CAMPUS-DEMO-01`.
+- This sample uses fake stream URLs (`rtsp://192.168.1.X/stream`) and site code `CAMPUS-DEMO-01`.
 
 ---
 
@@ -125,10 +144,9 @@ We do **not** claim sub-10 ms multi-class YOLO on 24 streams. The public mock ti
 
 | Kept private | What you get here |
 | :--- | :--- |
-| Neural weights and detector source | Thread / queue / VLAN orchestration |
-| Real school names and admin tokens | Generic `CAMPUS-DEMO-01`, `cam-01`… |
-| Production RTSP / API keys | Mock URLs and local SQLite |
-| Private git history | Fresh public tree |
+| Neural weights and the other detector implementations | The fall decision and the alert path |
+| Real site names and admin tokens | Generic `CAMPUS-DEMO-01`, `cam-01`… |
+| Production stream URLs and API keys | Mock URLs and local SQLite |
 
 ---
 
