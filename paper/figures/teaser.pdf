@@ -9,11 +9,10 @@ endobj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 540 188] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
 endobj
 4 0 obj
-<< /Length 1390 >>
+<< /Length 1311 >>
 stream
 0.96 0.97 0.98 rg
 0 0 540 188 re f
-0.15 0.22 0.32 RG
 0.8 w
 0.93 0.95 0.97 rg
 16 28 164 132 re f
@@ -36,48 +35,27 @@ stream
 BT
 /F1 8 Tf
 0.12 0.16 0.22 rg
-1 0 0 1 24 142 Tm
-(1  Multi-stream ingress) Tj
-1 0 0 1 24 124 Tm
-(Up to 24 local lanes) Tj
-1 0 0 1 24 108 Tm
-(Adaptive stride) Tj
-1 0 0 1 24 92 Tm
-(N<=4: stride 2) Tj
-1 0 0 1 24 76 Tm
-(else min\(2+floor\(N/4\), 8\)) Tj
-1 0 0 1 24 56 Tm
-(Mask head joints 0-4) Tj
-1 0 0 1 24 40 Tm
-(Drop the raster) Tj
-1 0 0 1 196 142 Tm
-(2  Resident slots) Tj
-1 0 0 1 196 124 Tm
-(Anonymous skeleton V_t) Tj
-1 0 0 1 196 108 Tm
-(COCO-17, y downward) Tj
-1 0 0 1 196 92 Tm
-(Hips 11-12, shoulders 5-6) Tj
-1 0 0 1 196 72 Tm
-(invoke_resident_model_slot) Tj
-1 0 0 1 196 56 Tm
-(Weights are not in-repo) Tj
-1 0 0 1 196 40 Tm
-(Area gate, then score) Tj
-1 0 0 1 368 142 Tm
-(3  Consensus + kinematics) Tj
-1 0 0 1 368 124 Tm
-(Streak reaches 3 frames) Tj
-1 0 0 1 368 108 Tm
-(Descent memory 2.0 s) Tj
-1 0 0 1 368 92 Tm
-(Fall, then 60 s lying) Tj
-1 0 0 1 368 76 Tm
-(Clear when off the floor) Tj
-1 0 0 1 368 56 Tm
-(SQLite stores the label) Tj
-1 0 0 1 368 40 Tm
-(not the face pixels) Tj
+1 0 0 1 24 142 Tm (1  Ingress) Tj
+1 0 0 1 24 124 Tm (Up to 24 local lanes) Tj
+1 0 0 1 24 108 Tm (Adaptive stride) Tj
+1 0 0 1 24 92 Tm (N<=4 keeps stride 2) Tj
+1 0 0 1 24 76 Tm (else min\(2+floor\(N/4\), 8\)) Tj
+1 0 0 1 24 56 Tm (Mask head joints 0-4) Tj
+1 0 0 1 24 40 Tm (Release the raster) Tj
+1 0 0 1 196 142 Tm (2  Resident slots) Tj
+1 0 0 1 196 124 Tm (Skeleton track V_t) Tj
+1 0 0 1 196 108 Tm (y increases downward) Tj
+1 0 0 1 196 92 Tm (Hips 11-12) Tj
+1 0 0 1 196 76 Tm (Shoulders 5-6) Tj
+1 0 0 1 196 56 Tm (No weights in this repo) Tj
+1 0 0 1 196 40 Tm (Area gate, score >= 0.50) Tj
+1 0 0 1 368 142 Tm (3  Verify) Tj
+1 0 0 1 368 124 Tm (Streak reaches K=3) Tj
+1 0 0 1 368 108 Tm (Descent memory 2.0 s) Tj
+1 0 0 1 368 92 Tm (Then still floor pose) Tj
+1 0 0 1 368 76 Tm (Prolonged at 60 s) Tj
+1 0 0 1 368 56 Tm (SQLite stores the label) Tj
+1 0 0 1 368 40 Tm (not the face pixels) Tj
 ET
 endstream
 endobj
@@ -91,8 +69,8 @@ xref
 0000000058 00000 n 
 0000000115 00000 n 
 0000000241 00000 n 
-0000001682 00000 n 
+0000001603 00000 n 
 trailer << /Size 6 /Root 1 0 R >>
 startxref
-1752
+1673
 %%EOF

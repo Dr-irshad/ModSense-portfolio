@@ -233,6 +233,84 @@ def insert_incident(body: IncidentCreate) -> IncidentOut:
     )
 
 
+def conference_replay(*, lanes: int = 4, frames: int = 480) -> list[dict[str, Any]]:
+    """Offline alert script for demo.html. No sleep and no detector weights.
+
+    The stride and the 3-frame streak follow ``ChannelWorker``. Timestamps are
+    the frame index, so two runs print the same script.
+    """
+    from pipeline_core import (  # type: ignore[import-not-found]
+        CONFIRM_FRAMES,
+        PUBLIC_MODULES,
+        adaptive_stride,
+        gate_boxes,
+        init_db,
+        invoke_resident_model_slot,
+        log_incident,
+        public_label,
+    )
+
+    init_db(DB_FILE)
+
+    stride = adaptive_stride(active_channels=lanes)
+    streaks = [0] * (lanes + 1)
+    cooldowns = [0] * (lanes + 1)
+    alerts: list[dict[str, Any]] = []
+    for frame_idx in range(1, frames + 1):
+        for channel_id in range(1, lanes + 1):
+            if cooldowns[channel_id] > 0:
+                cooldowns[channel_id] -= 1
+        if frame_idx % stride != 0:
+            continue
+        for channel_id in range(1, lanes + 1):
+            results = invoke_resident_model_slot(
+                None,
+                PUBLIC_MODULES,
+                channel_id=channel_id,
+                frame_idx=frame_idx,
+            )
+            for result in results:
+                result.boxes = gate_boxes(result.boxes)
+                if result.boxes:
+                    result.confidence = max(box.confidence for box in result.boxes)
+                    result.triggered = result.confidence >= 0.50
+            triggered = [result for result in results if result.triggered]
+            streaks[channel_id] = streaks[channel_id] + 1 if triggered else 0
+            if streaks[channel_id] >= CONFIRM_FRAMES and triggered and cooldowns[channel_id] == 0:
+                winner = max(triggered, key=lambda result: result.confidence)
+                stamp = f"t={frame_idx:04d}"
+                payload = {
+                    "channel_id": channel_id,
+                    "camera_name": f"cam-{channel_id:02d}",
+                    "module_id": winner.module_id,
+                    "label": public_label(winner.module_id),
+                    "confidence": round(float(winner.confidence), 3),
+                    "note": "conference-replay",
+                    "timestamp": stamp,
+                }
+                log_incident(
+                    label=payload["label"],
+                    confidence=float(payload["confidence"]),
+                    module_id=winner.module_id,
+                    camera_name=payload["camera_name"],
+                    channel_id=channel_id,
+                    db_path=DB_FILE,
+                    timestamp=stamp,
+                )
+                alerts.append(payload)
+                streaks[channel_id] = 0
+                cooldowns[channel_id] = 90
+    return alerts
+
+
+def _load_conference_replay() -> None:
+    if not _env_flag("MODSENSE_CONFERENCE_DEMO", "0"):
+        return
+    for payload in conference_replay():
+        _alert_ring.appendleft(payload)
+    logger.info("conference replay alerts=%s", len(_alert_ring))
+
+
 def _autostart_fleet() -> None:
     if not _env_flag("MODSENSE_AUTOSTART", "1"):
         return
@@ -255,6 +333,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     global _loop
     _loop = asyncio.get_running_loop()
     init_db(DB_FILE)
+    _load_conference_replay()
     _autostart_fleet()
     logger.info("public VLAN API ready host=%s port=%s", HOST, PORT)
     yield
@@ -463,26 +542,116 @@ async def live_ws(ws: WebSocket) -> None:
                 _subscribers.remove(queue)
 
 
-def benchmark_lanes(
-    lane_counts: tuple[int, ...] = (1, 8, 16, 24),
-    frames_per_lane: int = 240,
-) -> list[dict[str, float | int]]:
-    """Time the public orchestration path. Resident weights are not loaded.
+def _percentile(values: list[float], fraction: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * fraction
+    low = int(position)
+    high = min(low + 1, len(ordered) - 1)
+    weight = position - low
+    return ordered[low] * (1.0 - weight) + ordered[high] * weight
 
-    Each lane count uses ``adaptive_stride``. Only stride ticks call the
-    synthetic resident slot and the box-area gate. The reported FPS is
-    frames of the simulated fleet divided by wall time, not a detector rate.
+
+def _process_snapshot() -> tuple[float, float]:
+    """Return ``(cpu_seconds, rss_bytes)`` for this process.
+
+    Windows uses ``GetProcessTimes`` and ``GetProcessMemoryInfo``. Other
+    platforms use :mod:`resource` when it is present. A missing reading is 0.
     """
+    import sys
+
+    cpu_seconds = 0.0
+    rss_bytes = 0.0
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class FILETIME(ctypes.Structure):
+            _fields_ = [
+                ("dwLowDateTime", wintypes.DWORD),
+                ("dwHighDateTime", wintypes.DWORD),
+            ]
+
+        class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        def _filetime_seconds(value: FILETIME) -> float:
+            ticks = (int(value.dwHighDateTime) << 32) | int(value.dwLowDateTime)
+            return ticks * 1e-7
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessTimes.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(FILETIME),
+            ctypes.POINTER(FILETIME),
+            ctypes.POINTER(FILETIME),
+            ctypes.POINTER(FILETIME),
+        ]
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
+        psapi.GetProcessMemoryInfo.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(PROCESS_MEMORY_COUNTERS),
+            wintypes.DWORD,
+        ]
+        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+        process = kernel32.GetCurrentProcess()
+        creation, exit_time, kernel, user = FILETIME(), FILETIME(), FILETIME(), FILETIME()
+        if kernel32.GetProcessTimes(
+            process,
+            ctypes.byref(creation),
+            ctypes.byref(exit_time),
+            ctypes.byref(kernel),
+            ctypes.byref(user),
+        ):
+            cpu_seconds = _filetime_seconds(kernel) + _filetime_seconds(user)
+        counters = PROCESS_MEMORY_COUNTERS()
+        counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+        if psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
+            rss_bytes = float(counters.WorkingSetSize)
+        return cpu_seconds, rss_bytes
+
+    try:
+        import resource
+
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        cpu_seconds = float(usage.ru_utime + usage.ru_stime)
+        rss_bytes = float(usage.ru_maxrss)
+        if sys.platform != "darwin":
+            rss_bytes *= 1024.0
+    except Exception:
+        return 0.0, 0.0
+    return cpu_seconds, rss_bytes
+
+
+def _run_policy(
+    lanes: int,
+    stride: int,
+    frames_per_lane: int,
+) -> dict[str, float | int | str]:
+    """Time one scheduling policy. Weights are not loaded."""
     import time
 
-    rows: list[dict[str, float | int]] = []
-    for lanes in lane_counts:
-        stride = adaptive_stride(active_channels=lanes)
-        started = time.perf_counter()
-        invocations = 0
-        for frame_idx in range(1, frames_per_lane + 1):
-            if frame_idx % stride != 0:
-                continue
+    latencies_ms: list[float] = []
+    invocations = 0
+    cpu_before, _rss_before = _process_snapshot()
+    started = time.perf_counter()
+    for frame_idx in range(1, frames_per_lane + 1):
+        tick = time.perf_counter()
+        if frame_idx % stride == 0:
             for channel_id in range(1, lanes + 1):
                 results = invoke_resident_model_slot(
                     None,
@@ -493,40 +662,87 @@ def benchmark_lanes(
                 invocations += 1
                 for result in results:
                     result.boxes = gate_boxes(result.boxes)
-        elapsed = max(time.perf_counter() - started, 1e-9)
-        total_frames = lanes * frames_per_lane
-        rows.append(
-            {
-                "lanes": lanes,
-                "stride": stride,
-                "frames": total_frames,
-                "slot_invocations": invocations,
-                "elapsed_s": round(elapsed, 6),
-                "fps": round(total_frames / elapsed, 2),
-                "ms_per_frame": round(1000.0 * elapsed / total_frames, 4),
-            }
-        )
+        latencies_ms.append((time.perf_counter() - tick) * 1000.0)
+    elapsed = max(time.perf_counter() - started, 1e-9)
+    cpu_after, rss_after = _process_snapshot()
+    total_frames = lanes * frames_per_lane
+    mean_ms = sum(latencies_ms) / len(latencies_ms)
+    return {
+        "lanes": lanes,
+        "stride": stride,
+        "frames": total_frames,
+        "slot_invocations": invocations,
+        "elapsed_s": round(elapsed, 6),
+        "fps": round(total_frames / elapsed, 2),
+        "mean_ms": round(mean_ms, 4),
+        "p95_ms": round(_percentile(latencies_ms, 0.95), 4),
+        "p99_ms": round(_percentile(latencies_ms, 0.99), 4),
+        "cpu_seconds": round(max(0.0, cpu_after - cpu_before), 4),
+        "rss_mib": round(rss_after / (1024.0 * 1024.0), 2),
+    }
+
+
+def benchmark_lanes(
+    lane_counts: tuple[int, ...] = (1, 4, 8, 16, 24),
+    frames_per_lane: int = 400,
+) -> list[dict[str, float | int | str]]:
+    """Profile uniform stride 1 against ``adaptive_stride`` at each lane count.
+
+    Latency samples are per fleet tick, in milliseconds. FPS divides every
+    simulated frame, including ticks the stride skips, by wall time.
+    Resident weights are not loaded, so this is not a detector measurement.
+    """
+    rows: list[dict[str, float | int | str]] = []
+    for lanes in lane_counts:
+        uniform = _run_policy(lanes, 1, frames_per_lane)
+        uniform["policy"] = "uniform"
+        adaptive = _run_policy(lanes, adaptive_stride(active_channels=lanes), frames_per_lane)
+        adaptive["policy"] = "adaptive"
+        rows.extend((uniform, adaptive))
     return rows
 
 
-def format_benchmark(rows: list[dict[str, float | int]]) -> str:
-    """JSON object plus a Markdown table for the experiments section."""
+def _latex_table(rows: list[dict[str, float | int | str]]) -> str:
+    lines = [
+        r"\begin{tabular}{llrrrrrr}",
+        r"\toprule",
+        r"Policy & Lanes & Stride & FPS & Mean ms & p95 ms & p99 ms & RSS MiB \\",
+        r"\midrule",
+    ]
+    for row in rows:
+        lines.append(
+            f"{row['policy']} & {row['lanes']} & {row['stride']} & {row['fps']} & "
+            f"{row['mean_ms']} & {row['p95_ms']} & {row['p99_ms']} & {row['rss_mib']} \\\\"
+        )
+    lines.extend([r"\bottomrule", r"\end{tabular}"])
+    return "\n".join(lines)
+
+
+def format_benchmark(rows: list[dict[str, float | int | str]]) -> str:
+    """JSON, Markdown, and a LaTeX tabular for the journal experiments section."""
     import json
 
-    header = "| Lanes | Stride | FPS | ms/frame |"
-    rule = "| ---: | ---: | ---: | ---: |"
+    header = "| Policy | Lanes | Stride | FPS | Mean ms | p95 ms | p99 ms | CPU s | RSS MiB |"
+    rule = "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
     body = [
-        f"| {row['lanes']} | {row['stride']} | {row['fps']} | {row['ms_per_frame']} |"
+        "| {policy} | {lanes} | {stride} | {fps} | {mean_ms} | {p95_ms} | {p99_ms} | {cpu_seconds} | {rss_mib} |".format(
+            **row
+        )
         for row in rows
     ]
-    table = "\n".join([header, rule, *body])
+    markdown = "\n".join([header, rule, *body])
+    latex = _latex_table(rows)
     payload = {
         "weights": "not-loaded",
-        "note": "Orchestration sample only. FPS is not a detector measurement.",
+        "note": (
+            "Orchestration sample only. Uniform uses stride 1. "
+            "Adaptive uses adaptive_stride. FPS is not a detector measurement."
+        ),
         "rows": rows,
-        "markdown": table,
+        "markdown": markdown,
+        "latex": latex,
     }
-    return json.dumps(payload, indent=2) + "\n\n" + table + "\n"
+    return json.dumps(payload, indent=2) + "\n\n" + markdown + "\n\n" + latex + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -543,7 +759,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--benchmark",
         action="store_true",
-        help="Measure orchestration FPS and ms/frame at 1, 8, 16, and 24 lanes.",
+        help="Profile FPS, mean/p95/p99 ms, and CPU/RAM at 1, 4, 8, 16, and 24 lanes.",
     )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -552,8 +768,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.conference_demo:
         os.environ["MODSENSE_DEMO"] = "1"
-        os.environ["MODSENSE_AUTOSTART"] = "1"
-        os.environ["MODSENSE_AUTOSTART_CHANNELS"] = "4"
+        os.environ["MODSENSE_AUTOSTART"] = "0"
+        os.environ["MODSENSE_CONFERENCE_DEMO"] = "1"
         print(
             "Conference demo: deterministic synthetic replay. "
             f"Open http://127.0.0.1:{PORT}  Weights are not loaded.",

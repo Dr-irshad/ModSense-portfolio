@@ -1,0 +1,284 @@
+\documentclass[journal]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+\title{ModSense: Adaptive-Stride Multi-Stream Orchestration and Hybrid Neuro-Symbolic Verification for Air-Gapped Edge Video Analytics}
+
+\author{Muhammad~Irshad~Ibrahim
+\thanks{Muhammad Irshad Ibrahim is with ModGenX AI Limited, Hong Kong.
+ORCID: 0000-0003-0223-898X.
+The public code is \url{https://github.com/Dr-irshad/ModSense-portfolio}.
+This manuscript is under preparation for IEEE Transactions on Artificial Intelligence.}}
+
+\markboth{IEEE Transactions on Artificial Intelligence}%
+{Ibrahim: ModSense}
+
+\maketitle
+
+\begin{abstract}
+Air-gapped sites keep video on the same network as the cameras, so one edge box may have to watch as many as 24 lanes without a cloud offload.
+Running a resident detector on every frame contends for memory once several visual, zone, and pose slots share the box, and a single class score creates false alarms when a person bends or sits.
+ModSense is the public orchestration sample for that setting.
+\texttt{adaptive\_stride} keeps a stride of 2 lanes when at most four lanes are active and otherwise uses \(\min(2+\lfloor N/4\rfloor, 8)\).
+A lane emits an incident only after three consecutive triggered stride ticks.
+The fall slot does not trust the class name.
+\texttt{fall\_rule.py} remembers a descent for 2.0\,s when the normalized hip and shoulder velocities reach 0.90 and 0.45, then requires a still pose inside the floor band \(y_{\mathrm{hip}}\ge 0.72\), \(y_{\mathrm{shoulder}}\ge 0.60\), with both speeds at most 0.08, and it marks prolonged lying only after 60\,s.
+Image \(y\) increases downward, so the floor test is a lower bound on \(y\), not an upper bound.
+Head joints 0--4 are masked and the raster is released before logging.
+The sample loads no weights.
+On one local run of the synthetic slot, adaptive stride cuts mean tick time at 24 lanes from 0.48\,ms to 0.06\,ms.
+False-positive counts on UR Fall, Le2i, and UCF-Crime are not reported, because those sets and the detector weights are not in the repository.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Edge artificial intelligence, multi-stream video analytics, neuro-symbolic reasoning, fall detection, real-time computer vision.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\IEEEPARstart{A}{n} institutional camera network is often not allowed to leave the building.
+The box at the edge then has to schedule many streams, keep a short alert log, and avoid waking staff for a posture that is not a fall.
+Three pressures show up at once.
+The first is throughput: 24 lanes at a full frame rate do not leave room for a separate heavy pass on every frame.
+The second is memory contention among heterogeneous slots that would otherwise each hold a network.
+The third is false-alarm fatigue: a detector score does not state how long a person has been down, or whether the hips and shoulders actually moved like a descent.
+
+This paper describes the public ModSense artifact and only the behavior that artifact implements.
+Figure~\ref{fig:arch} is the path.
+Local lanes enter an adaptive stride.
+A privacy mask drops face and head pixels from any frame buffer before that buffer can be logged.
+Resident slots are invoked through one function, \texttt{invoke\_resident\_model\_slot}.
+In this repository that function does not load a checkpoint.
+An incident is written only when a streak of triggered stride ticks reaches \(K=3\).
+The fall slot then applies the kinematic machine in \texttt{fall\_rule.py}.
+SQLite stores the label, the confidence, the module name, and the camera name.
+It does not store pixels.
+The placeholder stream used by the demo is \texttt{rtsp://192.168.1.X/stream} with site code \texttt{CAMPUS-DEMO-01}.
+No live credential is included.
+
+The neural piece and the symbolic piece are separate on purpose.
+The neural piece is whatever a deployment injects into the resident slot.
+The symbolic piece is the fall rule: numeric tests on normalized hip and shoulder position and velocity, plus two timers.
+The paper does not add a language model on top of those tests.
+
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/architecture.pdf}
+  \caption{Public pipeline. Ingress applies the adaptive stride and the head-keypoint mask. Resident slots read an anonymous skeleton track \(V_t\). Verification is the three-frame streak and, for the fall slot, the kinematic machine. Weights are not in the repository.}
+  \label{fig:arch}
+\end{figure*}
+
+\section{Related Work}
+\subsection{Multi-stream edge video analytics}
+VideoStorm schedules live queries under a lag budget by profiling each query and spending accuracy where the operator asked for it~\cite{zhang2017videostorm}.
+Chameleon changes the expensive configuration of a video pipeline when the scene allows a cheaper one~\cite{jiang2018chameleon}.
+DeepStream is a widely used runtime for packing several streams through a GPU pipeline~\cite{nvidia2024deepstream}.
+Those systems answer a scheduling question with a measured profile or a vendor runtime.
+ModSense answers the same question with the closed form in \eqref{eq:stride}, which a reviewer can recompute from the lane count alone.
+The public sample does not claim the throughput of a loaded detector.
+
+\subsection{Temporal consensus and action localization}
+Temporal action localization searches untrimmed video for the interval that contains an action.
+A multi-stage convolutional proposal network is one standard route~\cite{shou2016temporal}.
+Structured segment networks later classify a proposal by its start, course, and end~\cite{zhao2017ssn}.
+ModSense does not search a long untrimmed buffer.
+The consensus it implements is a streak on successive stride ticks of one lane.
+The streak grows by one when any resident module on that tick stays above the confidence gate, and it returns to zero otherwise.
+An incident is eligible at \(K=3\).
+That rule is stated in \eqref{eq:consensus}.
+It is not a learned temporal proposal model.
+
+\subsection{Pose, neuro-symbolic checks, and fall detection}
+OpenPose and related part models produce a 2-D skeleton from an image~\cite{cao2021openpose}.
+ST-GCN classifies an action from a sequence of those joints on a body graph~\cite{yan2018stgcn}.
+Surveys of fall detection list the gap between a laboratory corpus and a deployment where most alarms are false~\cite{igual2013falls}.
+The fall slot here keeps the skeleton convention those pose models use, COCO-17, and then applies a hand-written machine.
+Joints 11 and 12 are the hip midpoint.
+Joints 5 and 6 are the shoulder line.
+The ``neural'' half is the unloaded resident slot.
+The ``symbolic'' half is the threshold and timer logic.
+No symbolic solver and no external knowledge base is called at runtime.
+
+\section{System Architecture and Methodology}
+\subsection{Resident model slot orchestration}
+\texttt{MonitorPipeline} supervises at most 24 \texttt{ChannelWorker} threads.
+Each worker owns one \texttt{ChannelSpec}: a channel index, a camera name, and a stream URL.
+The only detector call is \texttt{invoke\_resident\_model\_slot(frame, modules, channel, frame index)}.
+Production is expected to replace the body of that function with the visual, zone, and pose engines that share the frame.
+This repository's body has two behaviors.
+If demo mode is on, a deterministic phase of the frame index marks one module in the enabled set.
+If demo mode is off, every module returns confidence 0 and the note \texttt{weights-not-in-repo}.
+Boxes whose area is below 400 pixels are removed.
+A module is triggered when a surviving box has confidence at least 0.50.
+The workers therefore share the call signature of a frame, not a second copy of each network.
+They do not share a filled frame tensor in the public sample, because the sample never decodes a camera.
+
+When \texttt{privacy\_mask} is true, the default, a \texttt{FrameBuffer} is masked before the slot call.
+COCO-17 indexes 0 through 4 are the nose, the eyes, and the ears.
+Those keypoints are set to the origin.
+Their axis-aligned box, expanded by 10 percent of the frame on each side, is filled with black.
+If no head joint is present, the top 18 percent of the frame is filled instead.
+\texttt{release\_frame\_pixels} then replaces the raster with an empty buffer.
+\texttt{log\_incident} writes a text row only.
+
+\subsection{Adaptive frame-striding and \(K\)-frame consensus}
+Let \(N\) be the number of enabled lanes, with \(1\le N\le 24\).
+The stride used by every worker is
+\begin{equation}
+\sigma(N)=
+\begin{cases}
+2, & N\le 4,\\
+\min\bigl(2+\lfloor N/4\rfloor,\, 8\bigr), & N>4.
+\end{cases}
+\label{eq:stride}
+\end{equation}
+The worker calls the resident slots only when the frame index is a multiple of \(\sigma(N)\).
+The values required later are \(\sigma(1)=\sigma(4)=2\), \(\sigma(8)=4\), \(\sigma(16)=6\), and \(\sigma(24)=8\).
+Uniform sampling in the benchmark is the same loop with the stride fixed at 1, so every tick calls the slot.
+
+On a stride tick, let \(c_t=1\) when at least one module remains triggered after the area and confidence gates, and let \(c_t=0\) otherwise.
+The streak is
+\begin{equation}
+s_t=
+\begin{cases}
+s_{t-1}+1, & c_t=1,\\
+0, & c_t=0.
+\end{cases}
+\label{eq:consensus}
+\end{equation}
+The lane writes an incident when \(s_t\ge K\) with \(K=3\), then sets the streak back to zero and waits 90 ticks.
+A tick that is not triggered cannot keep a partial streak alive.
+That is the whole false-positive guard implemented in the sample.
+There is no learned decay rate beyond this reset.
+
+\subsection{Neuro-symbolic fall state machine}
+Inputs are normalized image coordinates.
+The origin is the top-left corner, \(x\) increases to the right, and \(y\) increases downward.
+\(y_{\mathrm{hip}}\) and \(y_{\mathrm{shoulder}}\) are already divided by the frame height.
+Velocities are \(d(y)/dt\) in those units, so a descent is positive.
+A descent is remembered for 2.0\,s when
+\begin{equation}
+v_{\mathrm{hip}}\ge 0.90
+\quad\text{and}\quad
+v_{\mathrm{shoulder}}\ge 0.45.
+\label{eq:descent}
+\end{equation}
+The pose is on the floor when
+\begin{equation}
+y_{\mathrm{hip}}\ge 0.72
+\quad\text{and}\quad
+y_{\mathrm{shoulder}}\ge 0.60,
+\label{eq:floor}
+\end{equation}
+and it is still when \(|v_{\mathrm{hip}}|\le 0.08\) and \(|v_{\mathrm{shoulder}}|\le 0.08\).
+Because \(y\) grows downward, \eqref{eq:floor} is a lower bound.
+An upper bound would mark the head-high part of the frame as the floor and would contradict \texttt{fall\_rule.py}.
+
+Figure~\ref{fig:fsm} shows the phases a reviewer sees.
+The stored label has three strings, \texttt{clear}, \texttt{fall}, and \texttt{prolonged}.
+Descent is a memory bit, not a fourth string.
+If the floor test fails, the label is \texttt{clear} and the still-timer is cleared, while the descent bit can still be true.
+If the pose is still on the floor and either the descent memory is active or the label is already \texttt{fall} or \texttt{prolonged}, the label is \texttt{fall} until the still-timer reaches 60\,s and then becomes \texttt{prolonged}.
+Leaving the floor returns the label to \texttt{clear}.
+\texttt{python fall\_rule.py --verify} replays one synthetic trajectory and prints
+Clear, Descent, Fall, Prolonged lying, Clear.
+The numeric sample is in \texttt{VERIFY\_SAMPLES}.
+It is not a recorded person.
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fall_fsm.pdf}
+  \caption{Kinematic phases implemented by \texttt{FallRule}. Descent is a 2.0\,s memory bit. The stored label becomes \texttt{fall}, then \texttt{prolonged} after 60\,s on the floor, and returns to \texttt{clear} when the floor test fails.}
+  \label{fig:fsm}
+\end{figure}
+
+\section{Experimental Setup and Systems Evaluation}
+\subsection{Multi-stream scaling}
+\texttt{python server\_vlan.py --benchmark} runs 400 fleet ticks at \(N\in\{1,4,8,16,24\}\) twice: uniform stride 1, and the adaptive stride from \eqref{eq:stride}.
+Each tick's wall time is one latency sample.
+The tool reports frames per second, the mean, the 95th percentile, and the 99th percentile of those samples, the process CPU time accrued during the loop, and the process resident set.
+Table~\ref{tab:scale} is one run on the author's machine after that command.
+The slot body is the synthetic demo path.
+No weight file is mapped, so the frames-per-second column must not be read as detector throughput.
+The resident set stays near 54\,MiB because the process does not allocate a frame tensor or a network.
+What the table does show is the scheduling effect in the code: at 24 lanes the adaptive policy calls the slot on 1 tick in 8, and the mean tick time falls from 0.48\,ms to 0.06\,ms.
+CPU time is quantized by the operating system timer, so a very short adaptive run can report 0\,s even though the wall clock moved.
+Replace Table~\ref{tab:scale} with a fresh run when quoting another machine.
+
+\begin{table*}[!t]
+  \centering
+  \caption{One local orchestration run. Uniform fixes the stride at 1. Adaptive uses \eqref{eq:stride}. Weights are not loaded. RSS is the Python process, not a per-lane detector allocation.}
+  \label{tab:scale}
+  \footnotesize
+  \begin{tabular}{llrrrrrr}
+    \toprule
+    Policy & Lanes & Stride & FPS & Mean (ms) & p95 (ms) & p99 (ms) & RSS (MiB) \\
+    \midrule
+    Uniform  & 1  & 1 & 47864 & 0.021 & 0.032 & 0.050 & 53.59 \\
+    Adaptive & 1  & 2 & 99453 & 0.010 & 0.020 & 0.034 & 53.61 \\
+    Uniform  & 4  & 1 & 49924 & 0.080 & 0.126 & 0.152 & 53.62 \\
+    Adaptive & 4  & 2 & 101840 & 0.039 & 0.088 & 0.165 & 53.63 \\
+    Uniform  & 8  & 1 & 50269 & 0.159 & 0.234 & 0.321 & 53.65 \\
+    Adaptive & 8  & 4 & 159747 & 0.050 & 0.165 & 0.237 & 53.66 \\
+    Uniform  & 16 & 1 & 47535 & 0.336 & 0.490 & 0.602 & 53.69 \\
+    Adaptive & 16 & 6 & 281721 & 0.057 & 0.337 & 0.531 & 53.70 \\
+    Uniform  & 24 & 1 & 49794 & 0.482 & 0.651 & 0.922 & 53.71 \\
+    Adaptive & 24 & 8 & 400212 & 0.060 & 0.476 & 0.535 & 53.73 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{False-positive suppression ablation}
+The public code can switch three gates independently in principle: the raw slot score, the three-frame streak, and the fall machine.
+It cannot fill a false-positive count.
+UR Fall Detection, Le2i, and the UCF-Crime subsets are not in the repository, and neither are the weights that would score them.
+Table~\ref{tab:ablation} is the comparison the manuscript will report once those runs exist.
+Every count cell is intentionally empty.
+Publishing a number there would not correspond to a file in this artifact.
+
+\begin{table}[!t]
+  \centering
+  \caption{False-positive ablation sheet. Cells stay empty until a labeled split is run outside this repository. The three columns are the raw slot, the slot plus \eqref{eq:consensus}, and the fall slot plus \texttt{FallRule}.}
+  \label{tab:ablation}
+  \begin{tabular}{lccc}
+    \toprule
+    Set & Raw & + \(K{=}3\) & + state machine \\
+    \midrule
+    UR Fall Detection & -- & -- & -- \\
+    Le2i & -- & -- & -- \\
+    UCF-Crime subset & -- & -- & -- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Limitations and Conclusion}
+The public sample is an orchestration and verification spec, not a trained multi-camera detector.
+Table~\ref{tab:scale} times a synthetic slot.
+A loaded pose or detection network will dominate both latency and resident set, and those numbers are not claimed here.
+Table~\ref{tab:ablation} has no counts.
+The fall rule uses fixed thresholds from \texttt{fall\_rule.py}; it does not estimate them from a training split.
+Descent is a memory bit, so a diagram that treats it as a stored label with the same type as \texttt{fall} would overstate the implementation.
+The privacy mask covers joints 0--4 and a box around them.
+It does not detect a face that the pose estimator missed.
+
+Within those limits, the artifact is specific enough to reimplement.
+The stride is \eqref{eq:stride}, the consensus is \eqref{eq:consensus} with \(K=3\), and the fall tests are \eqref{eq:descent} and \eqref{eq:floor} with a 0.08 still-speed bound and a 60\,s prolonged-lying timer.
+Head pixels are dropped before the log.
+The code that implements each of those statements is in \texttt{pipeline\_core.py}, \texttt{fall\_rule.py}, and \texttt{server\_vlan.py} at \url{https://github.com/Dr-irshad/ModSense-portfolio}.
+
+\begin{IEEEbiography}{Muhammad Irshad Ibrahim}
+Muhammad Irshad Ibrahim is with ModGenX AI Limited, Hong Kong.
+His ORCID is 0000-0003-0223-898X.
+The public repository for this manuscript is \url{https://github.com/Dr-irshad/ModSense-portfolio}.
+\end{IEEEbiography}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

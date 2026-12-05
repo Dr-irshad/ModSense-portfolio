@@ -1,0 +1,77 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 540 210] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 1276 >>
+stream
+0.97 0.98 0.99 rg
+0 0 540 210 re f
+0.9 w
+0.93 0.95 0.97 rg
+18 78 112 52 re f
+0.18 0.28 0.40 RG
+18 78 112 52 re S
+0.93 0.95 0.97 rg
+150 78 112 52 re f
+0.18 0.28 0.40 RG
+150 78 112 52 re S
+0.93 0.95 0.97 rg
+282 78 112 52 re f
+0.18 0.28 0.40 RG
+282 78 112 52 re S
+0.93 0.95 0.97 rg
+414 78 100 52 re f
+0.18 0.28 0.40 RG
+414 78 100 52 re S
+0.20 0.32 0.45 RG
+1.2 w
+130 104 m 150 104 l S
+146 108 m 150 104 l 146 100 l S
+262 104 m 282 104 l S
+278 108 m 282 104 l 278 100 l S
+394 104 m 414 104 l S
+410 108 m 414 104 l 410 100 l S
+BT
+/F1 8 Tf
+0.12 0.16 0.22 rg
+1 0 0 1 28 148 Tm (Stored label starts clear.) Tj
+1 0 0 1 28 108 Tm (Descent) Tj
+1 0 0 1 28 92 Tm (memory bit, 2.0 s) Tj
+1 0 0 1 160 108 Tm (Fall) Tj
+1 0 0 1 160 92 Tm (state = fall) Tj
+1 0 0 1 292 108 Tm (Prolonged lying) Tj
+1 0 0 1 292 92 Tm (state = prolonged) Tj
+1 0 0 1 424 108 Tm (Clear) Tj
+1 0 0 1 424 92 Tm (state = clear) Tj
+1 0 0 1 24 58 Tm (v_hip >= 0.90 and v_shoulder >= 0.45) Tj
+1 0 0 1 156 58 Tm (still, on floor, memory on) Tj
+1 0 0 1 292 58 Tm (still on floor for 60 s) Tj
+1 0 0 1 420 58 Tm (hip or shoulders) Tj
+1 0 0 1 420 46 Tm (leave the floor) Tj
+1 0 0 1 24 28 Tm (Floor test: y_hip >= 0.72 and y_shoulder >= 0.60. y grows downward.) Tj
+1 0 0 1 24 14 Tm (Still: both absolute velocities <= 0.08.) Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000001568 00000 n 
+trailer << /Size 6 /Root 1 0 R >>
+startxref
+1638
+%%EOF

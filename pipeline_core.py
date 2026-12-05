@@ -5,7 +5,7 @@ File: pipeline_core.py
 Camera-fleet plumbing for an on-prem edge box: adaptive stride, confirm-N
 frames, SQLite evidence, WebSocket segment fan-out.
 
-Weights, customer RTSP URLs, and the licensed detector are not in this
+Weights, customer RTSP URLs, and resident detector checkpoints are not in this
 repository. Demo mode emits synthetic incidents so reviewers can see the
 alert path without shipping models.
 """
@@ -42,7 +42,7 @@ TICK_SEC = 0.033
 DEMO_PERIOD_FRAMES = 150  # ~5s between events per staggered camera
 DEMO_HOLD_FRAMES = 10
 
-# Same set as the public demo video, plus the other licensed toggles.
+# Same set as the public demo video. Fall is one resident slot, not the whole system.
 # Fall is one module. It is not the product.
 PUBLIC_MODULES: tuple[str, ...] = (
     "fights_aggression",
@@ -239,7 +239,7 @@ def public_label(module_id: str) -> str:
 
 
 # ===========================================================================
-# Inference boundary — licensed engines stay private
+# Inference boundary — detector weights stay out of this repository
 # ===========================================================================
 
 def invoke_resident_model_slot(

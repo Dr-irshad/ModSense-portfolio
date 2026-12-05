@@ -3,5 +3,10 @@ __pycache__/
 .venv/
 venv/
 safety_logs.db
+paper/**/*.aux
+paper/**/*.log
+paper/**/*.out
+paper/**/*.bbl
+paper/**/*.blg
 .DS_Store
 Thumbs.db
