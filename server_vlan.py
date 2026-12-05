@@ -31,10 +31,14 @@ from pydantic import BaseModel, Field, field_validator
 from pipeline_core import (  # type: ignore[import-not-found]
     DB_PATH,
     MAX_PARALLEL_CHANNELS,
+    PUBLIC_MODULES,
     MonitorConfig,
     MonitorPipeline,
+    adaptive_stride,
     demo_mode_enabled,
+    gate_boxes,
     init_db,
+    invoke_resident_model_slot,
 )
 
 logger = logging.getLogger("modsense.public.server_vlan")
@@ -263,7 +267,7 @@ app = FastAPI(
     version="1.1.0-hackathon",
     description=(
         "Public orchestration sample for ModSense. "
-        "Licensed detectors are not included; demo mode emits synthetic alerts."
+        "Resident detector weights are not included; demo mode emits synthetic alerts."
     ),
     lifespan=lifespan,
 )
@@ -459,12 +463,105 @@ async def live_ws(ws: WebSocket) -> None:
                 _subscribers.remove(queue)
 
 
-def main() -> None:
+def benchmark_lanes(
+    lane_counts: tuple[int, ...] = (1, 8, 16, 24),
+    frames_per_lane: int = 240,
+) -> list[dict[str, float | int]]:
+    """Time the public orchestration path. Resident weights are not loaded.
+
+    Each lane count uses ``adaptive_stride``. Only stride ticks call the
+    synthetic resident slot and the box-area gate. The reported FPS is
+    frames of the simulated fleet divided by wall time, not a detector rate.
+    """
+    import time
+
+    rows: list[dict[str, float | int]] = []
+    for lanes in lane_counts:
+        stride = adaptive_stride(active_channels=lanes)
+        started = time.perf_counter()
+        invocations = 0
+        for frame_idx in range(1, frames_per_lane + 1):
+            if frame_idx % stride != 0:
+                continue
+            for channel_id in range(1, lanes + 1):
+                results = invoke_resident_model_slot(
+                    None,
+                    PUBLIC_MODULES,
+                    channel_id=channel_id,
+                    frame_idx=frame_idx,
+                )
+                invocations += 1
+                for result in results:
+                    result.boxes = gate_boxes(result.boxes)
+        elapsed = max(time.perf_counter() - started, 1e-9)
+        total_frames = lanes * frames_per_lane
+        rows.append(
+            {
+                "lanes": lanes,
+                "stride": stride,
+                "frames": total_frames,
+                "slot_invocations": invocations,
+                "elapsed_s": round(elapsed, 6),
+                "fps": round(total_frames / elapsed, 2),
+                "ms_per_frame": round(1000.0 * elapsed / total_frames, 4),
+            }
+        )
+    return rows
+
+
+def format_benchmark(rows: list[dict[str, float | int]]) -> str:
+    """JSON object plus a Markdown table for the experiments section."""
+    import json
+
+    header = "| Lanes | Stride | FPS | ms/frame |"
+    rule = "| ---: | ---: | ---: | ---: |"
+    body = [
+        f"| {row['lanes']} | {row['stride']} | {row['fps']} | {row['ms_per_frame']} |"
+        for row in rows
+    ]
+    table = "\n".join([header, rule, *body])
+    payload = {
+        "weights": "not-loaded",
+        "note": "Orchestration sample only. FPS is not a detector measurement.",
+        "rows": rows,
+        "markdown": table,
+    }
+    return json.dumps(payload, indent=2) + "\n\n" + table + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
     import uvicorn
 
+    parser = argparse.ArgumentParser(description="ModSense public edge API.")
+    parser.add_argument(
+        "--conference-demo",
+        action="store_true",
+        help="Serve demo.html with a deterministic 4-lane synthetic replay.",
+    )
+    parser.add_argument(
+        "--benchmark",
+        action="store_true",
+        help="Measure orchestration FPS and ms/frame at 1, 8, 16, and 24 lanes.",
+    )
+    args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if args.benchmark:
+        print(format_benchmark(benchmark_lanes()), end="")
+        return 0
+    if args.conference_demo:
+        os.environ["MODSENSE_DEMO"] = "1"
+        os.environ["MODSENSE_AUTOSTART"] = "1"
+        os.environ["MODSENSE_AUTOSTART_CHANNELS"] = "4"
+        print(
+            "Conference demo: deterministic synthetic replay. "
+            f"Open http://127.0.0.1:{PORT}  Weights are not loaded.",
+            flush=True,
+        )
     uvicorn.run("server_vlan:app", host=HOST, port=PORT, reload=False, log_level="info")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

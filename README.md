@@ -1,161 +1,76 @@
-# ModSense
+# ModSense: Adaptive-Stride Multi-Stream Orchestration and Hybrid Neuro-Symbolic Verification for Air-Gapped Edge Video Analytics
 
-**One camera path, many detectors. Video stays on the local network.**
+Research artifact for **ICCV 2027** (IEEE/CVF International Conference on Computer Vision, 3–7 October 2027, Hong Kong).
 
-ModSense is not a fall-only system. The demo video shows the same platform raising alerts for violence and physical incidents, firearms, vape and cigarettes, knives, falls, intruders, abandoned objects, and theft. Fire, abuse patterns, slip-trip, and loitering are on the same licensed list. A site turns on the modules it needs. The dashboard is the same.
+One edge box keeps up to 24 camera lanes on the local network. A stride scheduler decides which frames reach the resident detector slots. A detection becomes an incident only after 3 consecutive positive stride ticks. The fall slot is not a class name: `fall_rule.py` is a kinematic state machine on the hip and shoulder. Face and head pixels are discarded before a frame buffer can be logged. This repository does not ship weights, site recordings, or live stream credentials.
 
-This public repository is that multi-detection path. Licensed weights are not included. Demo mode emits synthetic alerts for every module so the confirm, log, and dashboard can be watched without a camera.
+Repository: https://github.com/Dr-irshad/ModSense-portfolio
 
-<p align="center">
-  <img src="assets/logo.png" alt="ModSense" width="280" />
-</p>
+**Author:** Dr. Muhammad Irshad Ibrahim
 
-<p align="center">
-  <video src="assets/demo.mp4" width="80%" controls playsinline muted loop>
-    <a href="assets/demo.mp4">Download the ModSense demo</a>
-  </video>
-</p>
+## Contributions
 
-<p align="center">
-  <a href="assets/demo.mp4"><strong>Watch the annotated demo</strong></a>
-  ·
-  <a href="https://modgenix.com">modgenix.com</a>
-  ·
-  <a href="mailto:info@modgenix.com">info@modgenix.com</a>
-</p>
+1. **Adaptive frame-striding.** With \(N\) active lanes the stride is \(2\) when \(N \le 4\), and \(\min(2 + \lfloor N/4 \rfloor, 8)\) otherwise (`adaptive_stride` in `pipeline_core.py`).
+2. **Resident detector slots and 3-frame temporal consensus.** Each lane calls `invoke_resident_model_slot`. An incident is written only when the triggered streak reaches `CONFIRM_FRAMES = 3`.
+3. **Neuro-symbolic kinematic state machine.** `fall_rule.py` remembers a descent for 2.0 s, then requires a still floor posture before the stored label becomes `fall` or `prolonged`.
+4. **Ephemeral privacy masking.** `privacy_mask=True` (the default) blacks out COCO-17 joints 0–4 and drops the raster before logging. SQLite stores the label, not the pixels.
 
-```text
-video → licensed detectors → confirm 3 frames → local clip + JSON
-                                              ↓
-                         local dashboard / phone / desk
-```
-
----
-
-## Detectors
-
-These are the modules in the demo video and on the license list. None of them is the whole product.
-
-| Module | What it looks for | Shown in the demo video |
-| :--- | :--- | :--- |
-| `fights_aggression` | Violence, pushing, physical incident | Yes |
-| `firearms` | Visible firearm | Yes |
-| `vaping_smoking` | Vape or cigarette | Yes |
-| `edged_weapons` | Visible knife | Yes |
-| `falls_medical` | Fall, collapse, person down | Yes |
-| `intrusion` | Person in a restricted zone | Yes |
-| `unattended_bag` | Abandoned object | Yes |
-| `theft` | Theft behaviour in view | Yes |
-| `fire_smoke` | Fire or smoke | Licensed module |
-| `abuse_patterns` | Abuse pattern | Licensed module |
-| `slip_trip_fall` | Slip or trip | Licensed module |
-| `loitering` | Lingering in a zone | Licensed module |
-
-The fall module has an extra written rule in `fall_rule.py`, because that decision is checked from joints and velocities rather than from a class name alone. The other modules use their own detectors. This repository does not ship those weights.
-
----
-
-## Fall, as one module
-
-`fall_rule.py` does not load a network. Image y grows downward and is divided by the frame height. Joints 11 and 12 are the hip midpoint. Joints 5 and 6 are the shoulder line.
-
-| Test | Rule |
-| :--- | :--- |
-| Descent | Hip vertical velocity at least 0.90 and shoulder velocity at least 0.45, remembered for 2.0 s |
-| Fall | Hip at or below 0.72, shoulders at or below 0.60, both speeds at or below 0.08, and the remembered descent |
-| Prolonged lying | That still floor posture continues for 60 s |
-| Clear | Hip and shoulders leave the floor region |
-
-```bash
-python fall_rule.py
-```
-
-The printed trace is a schematic, not a recorded person.
-
----
-
-## Two-minute walkthrough
+## Quickstart and reproducibility
 
 ```bash
 pip install -r requirements.txt
-python server_vlan.py
+python fall_rule.py --verify
+python server_vlan.py --benchmark
+python server_vlan.py --conference-demo
 ```
 
-Then open:
+`--verify` replays one synthetic joint trajectory and checks the phases descent, fall, prolonged lying, and clear. It does not read a video. `--benchmark` times the orchestration path at 1, 8, 16, and 24 simulated lanes and prints JSON plus a Markdown table. Resident weights are not loaded, so those FPS numbers are not a detector measurement. `--conference-demo` serves `demo.html` at http://127.0.0.1:8765 with a deterministic 4-lane synthetic replay.
 
-- [http://127.0.0.1:8765](http://127.0.0.1:8765) — live demo board (alerts + evidence log)
-- [http://127.0.0.1:8765/docs](http://127.0.0.1:8765/docs) — FastAPI
-- [http://127.0.0.1:8765/health](http://127.0.0.1:8765/health) — fleet snapshot
+`MODSENSE_DEMO=0` returns an empty slot result (`weights-not-in-repo`). `MODSENSE_AUTOSTART=0` waits until the fleet is started. The mock stream URL is `rtsp://192.168.1.X/stream` and the site code is `CAMPUS-DEMO-01`.
 
-Four mock cameras start automatically. Alerts rotate through every module above, on the board and in `safety_logs.db`. Those board events are synthetic. They show that a confirmed alert is stored locally, for fall and for the other detectors alike.
+## Kinematic fall rule
 
-```bash
-POST /api/v1/monitor/start   {"channel_count": 8, "site_code": "CAMPUS-DEMO-01"}
-GET  /api/v1/alerts/recent
-GET  /api/v1/incidents
-```
+Image \(y\) grows downward and is already divided by the frame height. Joints 11 and 12 are the hip midpoint. Joints 5 and 6 are the shoulder line. A descent velocity is positive.
 
-Set `MODSENSE_DEMO=0` to silence synthetic detections. Set `MODSENSE_AUTOSTART=0` to wait until Start is pressed.
+| Phase | Rule in `fall_rule.py` | Stored label |
+| --- | --- | --- |
+| Descent | Hip velocity \(\ge 0.90\) and shoulder velocity \(\ge 0.45\), remembered for 2.0 s | `clear` until the floor test passes. The memory bit is `descent_remembered` |
+| Fall | Hip \(y \ge 0.72\), shoulder \(y \ge 0.60\), both speeds \(\le 0.08\), and the descent memory | `fall` |
+| Prolonged lying | That still floor posture continues for 60 s | `prolonged` |
+| Clear | Hip and shoulders leave the floor region | `clear` |
 
----
+## Pipeline
 
-## Architecture
+```text
+local cameras (≤ 24)
+  → adaptive stride
+  → privacy mask on head joints 0–4 when a raster is present
+  → resident detector slots
+  → 3-frame consensus
+  → on-prem SQLite (labels only)
 
-```mermaid
-flowchart LR
-  cams[Ordinary video<br/>up to 24 streams] --> edge[On-prem edge box]
-  edge --> fleet[MonitorPipeline<br/>adaptive stride]
-  edge --> api[FastAPI + WebSocket]
-  fleet --> mods[All licensed detectors]
-  mods --> confirm[Confirm 3 frames]
-  confirm --> db[(Local SQLite)]
-  confirm --> api
-  api --> desk[Dashboard / phone / desk]
+The fall slot's symbolic check is `fall_rule.py`. The fleet loop confirms slot scores. It does not invent joint velocities. `python fall_rule.py --verify` is the kinematic check.
 ```
 
 | Piece | File | Role |
-| :--- | :--- | :--- |
-| Module list | `pipeline_core.py` | All detectors, up to 24 lanes, stride, confirm window, SQLite |
-| Fall rule | `fall_rule.py` | Hip and shoulder test used by the fall module only |
-| HTTP / WS | `server_vlan.py` | Health, start/stop, incidents, alert ring, demo page |
-| Demo UI | `demo.html` | Live board for every module |
-| Demo video | `assets/demo.mp4` | Annotated examples of the full set |
+| --- | --- | --- |
+| Slots, stride, consensus, mask | `pipeline_core.py` | Up to 24 lanes, stride, confirm window, privacy mask, SQLite |
+| Fall rule | `fall_rule.py` | Hip and shoulder kinematic machine |
+| HTTP / WebSocket | `server_vlan.py` | Health, fleet start/stop, `--benchmark`, `--conference-demo` |
+| Demo UI | `demo.html` | Board for the synthetic replay |
 
-Production injects each engine at `invoke_resident_model_slot()`. This repository does not load `.pt` or `.onnx` files.
+Production replaces the body of `invoke_resident_model_slot()`. This sample never loads `.pt` or `.onnx` files.
 
----
+## Citation
 
-## Numbers this sample stands behind
-
-| Metric | Value |
-| :--- | :--- |
-| Alert confirmation | 3 consecutive positive frames, for every module |
-| Camera lanes on one box | Up to 24 streams |
-| Data plane | On-prem SQLite. Cloud is optional. |
-| Fall module only | Hip velocity ≥ 0.90, shoulder velocity ≥ 0.45, floor test, then 60 s for prolonged lying |
-
-The public mock ticks at about 30 Hz so the confirm window is easy to watch. That tick is not a claim about model latency.
-
----
-
-## Privacy
-
-- Inference is designed to run on the same network as the cameras.
-- Evidence is a local SQLite file (`safety_logs.db`) plus clip sidecars.
-- This sample uses fake stream URLs (`rtsp://192.168.1.X/stream`) and site code `CAMPUS-DEMO-01`.
-
----
-
-## What is not in this repository
-
-| Kept private | What you get here |
-| :--- | :--- |
-| Neural weights for every detector | The full module list and the alert path |
-| Real site names and admin tokens | Generic `CAMPUS-DEMO-01`, `cam-01`… |
-| Production stream URLs and API keys | Mock URLs and local SQLite |
-
----
-
-## Contact
-
-**Modgenix AI Limited** · [info@modgenix.com](mailto:info@modgenix.com) · [modgenix.com](https://modgenix.com)
+```bibtex
+@inproceedings{ibrahim2027modsense,
+  author    = {Muhammad Irshad Ibrahim},
+  title     = {ModSense: Adaptive-Stride Multi-Stream Orchestration and Hybrid Neuro-Symbolic Verification for Air-Gapped Edge Video Analytics},
+  booktitle = {Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV)},
+  year      = {2027},
+  address   = {Hong Kong},
+  month     = {October},
+  note      = {Companion artifact. Replace this entry with the official CVF record after acceptance.}
+}
+```

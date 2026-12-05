@@ -1,0 +1,193 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+% ICCV/CVF two-column submission layout. This file compiles without the
+% official cvpr.sty so the artifact is self-contained. Camera-ready builds
+% can switch to \usepackage[final]{cvpr} from the CVF author kit.
+\usepackage[margin=0.75in]{geometry}
+\usepackage{times}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{caption}
+
+\newcommand{\iccvPaperID}{****}
+\hypersetup{colorlinks=true,citecolor=black,linkcolor=black,urlcolor=black}
+
+\title{ModSense: Adaptive-Stride Multi-Stream Orchestration and Hybrid Neuro-Symbolic Verification for Air-Gapped Edge Video Analytics}
+
+\author{Anonymous ICCV 2027 Submission\\ Paper ID \iccvPaperID}
+
+% Camera-ready author block. Leave commented for review.
+% \author{Muhammad Irshad Ibrahim\\
+% ModGenX AI Limited, Hong Kong\\
+% {\tt\small irshad.ibrahim@example.com}\\
+% Code: \url{https://github.com/Dr-irshad/ModSense-portfolio}}
+
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/teaser.pdf}
+  \caption{Public pipeline. (1)~Multi-stream adaptive ingress and privacy masking. (2)~Anonymous skeletal tracks \(V_t\) and resident detector slots. (3)~Three-frame consensus and the kinematic state machine. Resident weights are not in the repository.}
+  \label{fig:teaser}
+\end{figure*}
+
+\begin{abstract}
+Air-gapped edge boxes must watch many cameras without sending video off the premises.
+A single detector pass per frame does not fit 24 lanes, and a class score alone is a weak test for a fall.
+ModSense keeps each lane on the local network, skips frames with an adaptive stride, and promotes an alert only after three consecutive positive stride ticks.
+The fall slot then checks a kinematic machine on the hip and shoulder.
+Face and head pixels are discarded before a frame buffer can be logged.
+The public sample loads no weights.
+Its stride rule, confirm window, and joint thresholds are the ones in \texttt{pipeline\_core.py} and \texttt{fall\_rule.py}.
+\end{abstract}
+
+\section{Introduction}
+A care or campus site may attach up to 24 cameras to one on-premises box.
+Shipping every frame through a resident detector saturates that box, and a single high score is not enough to call a fall: people sit, bend, and leave the floor.
+The system in this paper is the public ModSense sample.
+It has three pieces that match the code.
+First, \texttt{adaptive\_stride} lengthens the gap between detector calls as the lane count grows, and it never exceeds 8.
+Second, a streak counter emits an incident only after \texttt{CONFIRM\_FRAMES}\,=\,3 triggered stride ticks.
+Third, \texttt{FallRule} remembers a fast descent for 2.0\,s and then requires a still floor posture for the stored label to become \texttt{fall} or, after 60\,s, \texttt{prolonged}.
+Head joints 0--4 are masked when \texttt{privacy\_mask=True}, which is the default, and the raster is released before the SQLite insert.
+The insert stores a label, a confidence, and a camera name.
+It does not store pixels.
+Mock stream URLs in the sample are the placeholder \texttt{rtsp://192.168.1.X/stream}.
+No site credential is present.
+
+\section{Related Work}
+Live video analytics systems decide which frames are worth a heavy model.
+VideoStorm profiles queries and schedules them under a lag budget~\cite{zhang2017videostorm}.
+Chameleon picks a cheaper configuration when the scene allows it~\cite{jiang2018chameleon}.
+DeepStream is a multi-stream runtime used to pack those pipelines on a GPU~\cite{nvidia2024deepstream}.
+ModSense borrows the scheduling question and answers it with a fixed stride formula of the active lane count, so a reviewer can recompute the stride without a profiler trace.
+On the recognition side, DeepPose and OpenPose map an image to body joints~\cite{toshev2014deeppose,cao2021openpose}, and ST-GCN classifies a joint sequence on a skeleton graph~\cite{yan2018stgcn}.
+Shape-based fall detection treats a collapse as a deformation of the body silhouette over time~\cite{rougier2011fall}.
+The fall slot here does not train that classifier.
+It applies the numeric tests in \texttt{fall\_rule.py} to a COCO-17 hip and shoulder.
+
+\section{Methodology}
+\subsection{Adaptive stride}
+Let \(N\) be the number of enabled lanes, capped at 24.
+The stride in frames is
+\begin{equation}
+\sigma(N)=
+\begin{cases}
+2 & \text{if } N \le 4,\\
+\min\bigl(2+\lfloor N/4 \rfloor,\, 8\bigr) & \text{otherwise.}
+\end{cases}
+\label{eq:stride}
+\end{equation}
+A lane invokes its resident slots only when the frame index is a multiple of \(\sigma(N)\).
+For the benchmark widths this is \(\sigma(1)=2\), \(\sigma(8)=4\), \(\sigma(16)=6\), and \(\sigma(24)=8\).
+
+\subsection{Resident slots and three-frame consensus}
+\texttt{invoke\_resident\_model\_slot} is the only detector entry.
+In this repository it does not load a checkpoint.
+With demo mode on, it emits a synthetic module hit on a deterministic phase of the frame index.
+With demo mode off, every module returns \texttt{weights-not-in-repo} and is not triggered.
+Boxes smaller than 400 pixels are dropped.
+A module is triggered when its remaining confidence is at least 0.50.
+On each stride tick let \(c_t=1\) if any module on that lane is triggered, and \(c_t=0\) otherwise.
+The streak is
+\begin{equation}
+s_t=
+\begin{cases}
+s_{t-1}+1 & \text{if } c_t=1,\\
+0 & \text{if } c_t=0.
+\end{cases}
+\label{eq:consensus}
+\end{equation}
+An incident is written when \(s_t \ge 3\).
+The streak is then cleared and the lane waits 90 ticks before another emit.
+That is the whole consensus rule.
+There is no language-model rewrite of the label.
+
+\subsection{Kinematic fall machine}
+Image \(y\) increases downward and is already divided by the frame height.
+The hip midpoint is joints 11 and 12.
+The shoulder line is joints 5 and 6.
+Velocities are \(d(y)/dt\) in those units, so a descent is positive.
+A descent is remembered for 2.0\,s when
+\begin{equation}
+v_{\mathrm{hip}} \ge 0.90
+\quad\text{and}\quad
+v_{\mathrm{shoulder}} \ge 0.45.
+\label{eq:descent}
+\end{equation}
+The person is on the floor when \(y_{\mathrm{hip}} \ge 0.72\) and \(y_{\mathrm{shoulder}} \ge 0.60\), and still when both absolute velocities are at most 0.08.
+If the floor test fails, the stored label is \texttt{clear} and the still-timer is dropped.
+If the pose is still on the floor and either the descent memory is active or the stored label is already \texttt{fall} or \texttt{prolonged}, the label stays \texttt{fall} until the still-timer reaches 60\,s, and then becomes \texttt{prolonged}.
+Leaving the floor returns the label to \texttt{clear}.
+The stored label therefore has three strings.
+The descent is a memory bit, not a fourth string.
+\texttt{fall\_rule.py --verify} replays one synthetic trajectory and checks the phase order standing, descent, fall, prolonged lying, clear.
+
+\subsection{Privacy mask}
+COCO-17 joints 0--4 are the nose, the eyes, and the ears.
+When \texttt{privacy\_mask} is true, those joints are set to the origin and their axis-aligned box, expanded by 10 percent of the frame, is filled with black.
+If no head joint is present, the top 18 percent of the frame is filled instead.
+The raster is then released.
+The incident row does not contain it.
+
+\section{Systems Evaluation and Ablations}
+Table~\ref{tab:scale} is the orchestration microbenchmark from \texttt{server\_vlan.py --benchmark}.
+Each row processes 240 frames on every lane.
+Only stride ticks call the synthetic slot.
+The FPS column is fleet frames divided by wall time on the machine that ran the script.
+It is not a detector throughput, because no weight file is loaded.
+Replace the cells with a fresh run when the paper reports a specific CPU.
+
+\begin{table}[t]
+  \centering
+  \caption{Orchestration scaling of the public sample. Stride follows Eq.~\eqref{eq:stride}. Weights are not loaded.}
+  \label{tab:scale}
+  \begin{tabular}{rrrr}
+    \toprule
+    Lanes & Stride & FPS & ms/frame \\
+    \midrule
+    1  & 2 & -- & -- \\
+    8  & 4 & -- & -- \\
+    16 & 6 & -- & -- \\
+    24 & 8 & -- & -- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Table~\ref{tab:ablation} is the false-positive ablation sheet.
+The public sample does not include a labeled fall corpus, so the count cells are left open.
+The conditions are the ones a later run must switch, and no other condition is implied.
+
+\begin{table}[t]
+  \centering
+  \caption{False-positive ablation. Counts are filled only from a labeled set that is not in this repository.}
+  \label{tab:ablation}
+  \begin{tabular}{lcc}
+    \toprule
+    Condition & Alerts & False positives \\
+    \midrule
+    Full rule (Eqs.~\eqref{eq:descent}--floor, 60\,s) & -- & -- \\
+    No descent memory & -- & -- \\
+    No 3-frame streak & -- & -- \\
+    No still-speed test & -- & -- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+The public ModSense artifact schedules up to 24 lanes with a closed-form stride, confirms alerts over three triggered ticks, and checks falls with the hip and shoulder tests in \texttt{fall\_rule.py}.
+Head pixels are dropped before logging.
+Filling Table~\ref{tab:scale} is a local \texttt{--benchmark} run.
+Filling Table~\ref{tab:ablation} requires a labeled set that this repository does not contain.
+
+{\small
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

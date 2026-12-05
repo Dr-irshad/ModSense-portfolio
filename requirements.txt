@@ -1,4 +1,4 @@
-# Public portfolio runtime (plumbing + demo board only)
+# Public research runtime. Detector weights are not installed from this file.
 fastapi>=0.110
 uvicorn[standard]>=0.27
 pydantic>=2.0

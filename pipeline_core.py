@@ -119,6 +119,80 @@ class ChannelSpec:
     enabled: bool = True
 
 
+# COCO-17 face and head joints: nose, eyes, ears. Body joints start at 5.
+HEAD_KEYPOINT_INDEXES: tuple[int, ...] = (0, 1, 2, 3, 4)
+
+
+@dataclass
+class FrameBuffer:
+    """Ephemeral raster plus optional normalized keypoints.
+
+    Coordinates use the image frame: origin at the top-left, x to the right,
+    y downward, both axes divided by the frame size when they come from a pose.
+    ``pixels`` is row-major grayscale, length ``width * height``. The buffer
+    is not written to SQLite.
+    """
+
+    width: int
+    height: int
+    pixels: bytearray
+    keypoints: list[tuple[float, float]] | None = None
+
+
+def apply_privacy_mask(buffer: FrameBuffer, *, enabled: bool = True) -> FrameBuffer:
+    """Discard facial pixels and head keypoints before a buffer can be logged.
+
+    When ``enabled`` is false the buffer is returned unchanged. Otherwise
+    joints 0–4 are set to ``(0, 0)`` and their axis-aligned box, expanded by
+    10 percent of the frame on each side, is filled with black. If no head
+    joint is present, the top 18 percent of the frame is filled instead.
+    The original face pixels are not copied into the incident log.
+    """
+    if not enabled:
+        return buffer
+    width = max(int(buffer.width), 1)
+    height = max(int(buffer.height), 1)
+    if len(buffer.pixels) < width * height:
+        buffer.pixels.extend(b"\x00" * (width * height - len(buffer.pixels)))
+
+    points: list[tuple[float, float]] = []
+    if buffer.keypoints is not None:
+        for index in HEAD_KEYPOINT_INDEXES:
+            if index >= len(buffer.keypoints):
+                continue
+            x_norm, y_norm = buffer.keypoints[index]
+            if x_norm <= 0.0 and y_norm <= 0.0:
+                continue
+            points.append((x_norm, y_norm))
+            buffer.keypoints[index] = (0.0, 0.0)
+
+    if points:
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        pad_x = 0.10
+        pad_y = 0.10
+        x1 = max(0.0, min(xs) - pad_x)
+        y1 = max(0.0, min(ys) - pad_y)
+        x2 = min(1.0, max(xs) + pad_x)
+        y2 = min(1.0, max(ys) + pad_y)
+    else:
+        x1, y1, x2, y2 = 0.0, 0.0, 1.0, 0.18
+
+    left = max(0, min(width - 1, int(x1 * width)))
+    right = max(left + 1, min(width, int(x2 * width)))
+    top = max(0, min(height - 1, int(y1 * height)))
+    bottom = max(top + 1, min(height, int(y2 * height)))
+    for row in range(top, bottom):
+        start = row * width + left
+        buffer.pixels[start : start + (right - left)] = b"\x00" * (right - left)
+    return buffer
+
+
+def release_frame_pixels(buffer: FrameBuffer) -> None:
+    """Drop the raster after masking so a log call cannot retain face pixels."""
+    buffer.pixels = bytearray()
+
+
 @dataclass
 class MonitorConfig:
     site_code: str = "CAMPUS-DEMO-01"
@@ -126,6 +200,7 @@ class MonitorConfig:
     confirm_frames: int = CONFIRM_FRAMES
     frame_stride: int = FRAME_STRIDE_BASE
     max_channels: int = MAX_PARALLEL_CHANNELS
+    privacy_mask: bool = True
     enabled_modules: tuple[str, ...] = PUBLIC_MODULES
     channels: tuple[ChannelSpec, ...] = field(default_factory=tuple)
 
@@ -281,6 +356,7 @@ def log_incident(
     channel_id: int = 0,
     video_path: str = "",
     db_path: Path = DB_PATH,
+    timestamp: str | None = None,
 ) -> None:
     with sqlite3.connect(db_path) as conn:
         conn.execute(
@@ -288,7 +364,8 @@ def log_incident(
             "(timestamp, label, confidence, video_path, module_id, camera_name, channel_id) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
-                datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                timestamp
+                or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
                 label,
                 float(confidence),
                 video_path or None,
@@ -369,6 +446,8 @@ class ChannelWorker:
                     self._cooldown -= 1
 
             if idx % stride == 0:
+                if isinstance(frame_handle, FrameBuffer) and self.config.privacy_mask:
+                    frame_handle = apply_privacy_mask(frame_handle, enabled=True)
                 results = invoke_resident_model_slot(
                     frame_handle,
                     self.config.enabled_modules,
@@ -395,6 +474,8 @@ class ChannelWorker:
                     with self._lock:
                         self._alert_streak = 0
                         self._cooldown = 90
+                if isinstance(frame_handle, FrameBuffer):
+                    release_frame_pixels(frame_handle)
 
             if idx % 30 == 0:
                 self._push_segment(
@@ -465,6 +546,7 @@ class MonitorPipeline:
         return {
             "running": self.running,
             "demo_mode": demo_mode_enabled(),
+            "privacy_mask": cfg.privacy_mask if cfg else True,
             "site_code": cfg.site_code if cfg else None,
             "modules": list(cfg.enabled_modules) if cfg else list(PUBLIC_MODULES),
             "channel_count": len(workers),
