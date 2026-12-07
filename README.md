@@ -69,6 +69,6 @@ Production replaces the body of `invoke_resident_model_slot()`. This sample neve
   title   = {ModSense: Adaptive-Stride Multi-Stream Orchestration and Hybrid Neuro-Symbolic Verification for Air-Gapped Edge Video Analytics},
   journal = {IEEE Transactions on Artificial Intelligence},
   year    = {2027},
-  note    = {Manuscript under preparation. Replace this entry with the official record after acceptance.}
+  note    = {Manuscript under preparation.}
 }
 ```
