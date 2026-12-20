@@ -1,0 +1,6 @@
+# Pose demo only. The stride sample in requirements.txt does not need these.
+# Pinned from the audited Python 3.10.13 environment. The torch wheel there was 2.12.1+cpu.
+torch==2.12.1
+ultralytics==8.4.72
+opencv-python==4.10.0.84
+numpy==2.2.6

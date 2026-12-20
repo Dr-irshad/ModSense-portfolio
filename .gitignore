@@ -3,6 +3,13 @@ __pycache__/
 .venv/
 venv/
 safety_logs.db
+outputs/
+*.pt
+*.engine
+temp_*.mp4
+*.avi
+*.mkv
+*.mov
 paper/**/*.aux
 paper/**/*.log
 paper/**/*.out

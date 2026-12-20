@@ -1,0 +1,70 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+% cuted first, so \begin{strip} is available for later full-width inserts.
+% cvpr.sty must come next: it loads caption.sty with the ICCV caption options.
+% A second \usepackage{caption} with no options keeps \captionof without an option clash.
+\usepackage{cuted}
+\usepackage{cvpr}
+\usepackage{caption}
+\usepackage[pagebackref,breaklinks,colorlinks,citecolor=blue]{hyperref}
+
+\def\confName{ICCV}
+\def\confYear{2027}
+
+\begin{document}
+
+\title{ModSense: A Modular, Cloud-Immune Edge Vision Framework with Localized Cognitive LLM Orchestration for Multi-Sector Compliance and Interaction}
+
+\author{%
+\textbf{Muhammad Irshad Ibrahim}\\
+ModGenX AI limited, Hong Kong\\
+{\tt\small irshad@modgenx.com}%
+}
+
+% Title and teaser share one full-width band. \maketitle calls \twocolumn
+% internally; renewing it here keeps that call from closing the band.
+% The abstract is outside this band so it starts at the top of the left column.
+\twocolumn[{%
+\renewcommand\twocolumn[1][]{#1}%
+\maketitle
+\vspace{-12pt}%
+{\centering
+\setlength{\fboxrule}{0.6pt}%
+\fbox{\begin{minipage}[c][4.2cm][c]{0.31\linewidth}
+  \centering
+  {\footnotesize\scshape Ingestion}\\[0.35em]
+  \rule{0.72\linewidth}{0.45pt}\\[0.55em]
+  {\small\bfseries Bare-metal ingress}\\[0.3em]
+  {\footnotesize multi-channel video capture}\\[0.85em]
+  {\small\bfseries Face-pixel stripping}\\[0.3em]
+  {\footnotesize localized privacy mask}
+\end{minipage}}\hfill
+\fbox{\begin{minipage}[c][4.2cm][c]{0.31\linewidth}
+  \centering
+  {\footnotesize\scshape Pose mesh}\\[0.35em]
+  \rule{0.72\linewidth}{0.45pt}\\[0.55em]
+  {\small\bfseries Anonymous skeleton}\\[0.3em]
+  {\footnotesize joint-coordinate tracking}\\[0.85em]
+  {\small\bfseries State vector}\\[0.3em]
+  {\footnotesize $V_t$ skeletal coordinates}
+\end{minipage}}\hfill
+\fbox{\begin{minipage}[c][4.2cm][c]{0.31\linewidth}
+  \centering
+  {\footnotesize\scshape Cognitive layer}\\[0.35em]
+  \rule{0.72\linewidth}{0.45pt}\\[0.55em]
+  {\small\bfseries On-premises Ollama}\\[0.3em]
+  {\footnotesize quantized local LLM}\\[0.85em]
+  {\small\bfseries Semantic synthesis}\\[0.3em]
+  {\footnotesize compliance and interaction}
+\end{minipage}}
+\par\vspace{0.55em}
+\captionof{figure}{Overview of the ModSense framework. The system processes multi-channel video streams locally, stripping face pixels to ensure privacy, tracks anonymous skeletal joint coordinates $V_t$, and runs semantic synthesis on an on-premises quantized LLM.}
+\label{fig:teaser}
+\par}%
+}]
+
+\begin{abstract}
+Real-time computer vision deployment within institutional ecosystems keeps video on the local network. After the pose and behavior stages, the primary-school profile asks a loopback Ollama daemon for a short lesson sentence and a local illustration keyword. The implemented tag is \texttt{gemma3:4b}. The call stays on \texttt{127.0.0.1:11434}. If the daemon is down, the wall keeps the on-disk lesson art. The language model does not emit the safety alert.
+\end{abstract}
+
+\end{document}

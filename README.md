@@ -14,6 +14,7 @@ Repository: https://github.com/Dr-irshad/ModSense-portfolio
 2. **Resident detector slots and 3-frame temporal consensus.** Each lane calls `invoke_resident_model_slot`. An incident is written only when the triggered streak reaches `CONFIRM_FRAMES = 3`.
 3. **Neuro-symbolic kinematic state machine.** `fall_rule.py` remembers a descent for 2.0 s, then requires a still floor posture before the stored label becomes `fall` or `prolonged`.
 4. **Ephemeral privacy masking.** `privacy_mask=True` (the default) blacks out COCO-17 joints 0–4 and drops the raster before logging. SQLite stores the label, not the pixels.
+5. **On-premises lesson model.** After the pose and behavior stages, the primary-school profile asks loopback Ollama for one short sentence. The implemented tag is `gemma3:4b`. The language model does not emit the safety alert.
 
 ## Reproducibility and profiling
 
@@ -58,8 +59,38 @@ The fall slot's symbolic check is `fall_rule.py`. The fleet loop confirms slot s
 | Fall rule | `fall_rule.py` | Hip and shoulder kinematic machine |
 | HTTP / WebSocket | `server_vlan.py` | Health, fleet start/stop, `--benchmark`, `--conference-demo` |
 | Demo UI | `demo.html` | Board for the synthetic replay |
+| Cognitive layer | `cognitive_runtime.py` | Loopback Ollama, default `gemma3:4b`, local lesson fallback |
+| Pose reference | `src/pose_estimator.py`, `src/tracker.py`, `src/kinematics.py`, `src/classifier.py` | Letterbox, COCO-17, IoU coast, fall gates |
 
 Production replaces the body of `invoke_resident_model_slot()`. This sample never loads `.pt` or `.onnx` files.
+
+## Cognitive layer
+
+The detector and the fall rule decide what happened in the frame. The language model writes the lesson sentence for a child. It does not decide fight, knife, or fall alerts.
+
+`cognitive_runtime.py` accepts only Gemma and Phi-4 tags. The default is `gemma3:4b`. `MODSENSE_OLLAMA_MODEL=phi4` switches the family. Any other name is replaced by `gemma3:4b`. The generate URL is `http://127.0.0.1:11434/api/generate`. A non-loopback `MODSENSE_OLLAMA_HOST` is refused. The reply is JSON with `text_content` under 20 words and a local illustration keyword. If Ollama is down, or the reply is prose, the command keeps the local sentence.
+
+```bash
+python cognitive_demo.py --probe
+python cognitive_demo.py --tool quiz --prompt "plants need light"
+```
+
+`--probe` prints whether `127.0.0.1:11434` answers and whether `gemma3:4b` is installed. Exit code 2 means the daemon is not reachable. The lesson command still returns a pair, with `source` set to `ollama` or `local`.
+
+Hugging Face is not required to run this sample. The upstream card for the lesson model is [google/gemma-3-4b-it](https://huggingface.co/google/gemma-3-4b-it). The local card is [MODEL_CARD.md](MODEL_CARD.md). Nothing here has been uploaded to Hugging Face.
+
+## Pose reference
+
+`demo.py` is the markerless pose path: letterbox, COCO-17 joints, greedy IoU tracking at 0.32 with a 2.5 s coast, torso-frame kinematics, and the same hip and shoulder fall gates as `fall_rule.py`. Weights are not in this repository.
+
+```bash
+pip install -r requirements-pose.txt
+python demo.py --source path\to\clip.mp4 --weights path\to\yolox_pose.pt --conf 0.25
+```
+
+No pose accuracy, MOTA, or classification F1 is reported here.
+
+The ICCV draft that names the loopback tag is `paper/modsense_iccv2027.tex`.
 
 ## Citation
 
