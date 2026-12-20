@@ -77,7 +77,9 @@ python cognitive_demo.py --tool quiz --prompt "plants need light"
 
 `--probe` prints whether `127.0.0.1:11434` answers and whether `gemma3:4b` is installed. Exit code 2 means the daemon is not reachable. The lesson command still returns a pair, with `source` set to `ollama` or `local`.
 
-Hugging Face is not required to run this sample. The upstream card for the lesson model is [google/gemma-3-4b-it](https://huggingface.co/google/gemma-3-4b-it). The local card is [MODEL_CARD.md](MODEL_CARD.md). Nothing here has been uploaded to Hugging Face.
+The language model is an addition to the camera pipeline. A short prompt becomes one sentence under 20 words and a local illustration keyword, so the child-facing line and the picture arrive together. If Ollama is down, the sample keeps the local sentence and the lesson can continue. The call stays on the machine. Fight, knife, and fall alerts stay on the detector slots and `fall_rule.py`, so a lesson request does not become a safety decision.
+
+No lesson-quality score or time-saving measurement is recorded here. The result this sample can show is the pair itself: a short sentence and a local picture keyword.
 
 ## Pose reference
 
